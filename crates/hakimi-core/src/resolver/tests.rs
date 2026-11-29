@@ -546,9 +546,25 @@ use std::time::Duration;
     #[test]
     fn a_failing_endpoint_is_demoted_only_after_the_threshold_and_recovers() {
         let dir = tempfile::tempdir().unwrap();
-        let (_, _, resolver) = resolver(dir.path());
+        // [fork] 默认配置现在只有自建的一台上游（primary 与 fallback 同值时会被
+        // `build_endpoints` 去重），这个用例要验证“沉底 + 顶替”，所以显式再加一个端点。
+        let (config, _, resolver) = resolver(dir.path());
+        config
+            .mutate(|config| {
+                config.doh.custom.push(crate::config::DohEndpoint {
+                    name: "second".into(),
+                    url: "https://second.example/dns-query".into(),
+                    bootstrap_ip: None,
+                    enabled: true,
+                });
+                Ok(())
+            })
+            .unwrap();
         let endpoints = resolver.effective_endpoints();
-        assert!(endpoints.len() >= 2, "the default config has a pair");
+        assert!(
+            endpoints.len() >= 2,
+            "the test needs a second endpoint to fall back to"
+        );
         let first = endpoints[0].clone();
 
         let fail = || {
