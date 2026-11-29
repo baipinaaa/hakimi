@@ -127,7 +127,15 @@ use std::time::Duration;
     #[test]
     fn doh_client_cache_keeps_the_hot_endpoints_bounded() {
         let dir = tempfile::tempdir().unwrap();
-        let (_, _, resolver) = resolver(dir.path());
+        // [fork] 默认配置里 primary 与 fallback 指向同一台自建端点（会被去重），
+        // 这个用例要验证“热点客户端在自定义端点翻动下存活”，所以显式区分两者。
+        let (config, _, resolver) = resolver(dir.path());
+        config
+            .mutate(|config| {
+                config.doh.fallback = "https://fallback.example/dns-query".into();
+                Ok(())
+            })
+            .unwrap();
         let endpoints = resolver.effective_endpoints();
         for endpoint in endpoints.iter() {
             resolver
