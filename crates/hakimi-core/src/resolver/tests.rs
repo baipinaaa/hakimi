@@ -508,25 +508,8 @@ use std::time::Duration;
             })
             .unwrap();
 
-        // `shared_cloudflare_ech` tries AliDNS directly after the configured
-        // endpoints. Pin that client to a closed local port so the test never
-        // depends on the real network.
-        let timeout = Duration::from_secs(config.snapshot().catalogs.timeout_secs.max(1));
-        let key = format!("https://dns.alidns.com/dns-query||{}", timeout.as_secs());
-        let alidns = reqwest::Client::builder()
-            .no_proxy()
-            .https_only(true)
-            .resolve("dns.alidns.com", SocketAddr::from(([127, 0, 0, 1], 1)))
-            .build()
-            .unwrap();
-        resolver.clients.write().insert(
-            key,
-            CachedDohClient {
-                client: alidns,
-                source: DohSource::Custom,
-                created_at: Instant::now(),
-            },
-        );
+        // [fork] 已经没有硬编码的 AliDNS 兜底了：配置端点指向关闭端口就会直接
+        // 走到 stale 缓存分支，这个用例不需要额外打桩。
 
         let ech_config = vec![0xfe, 0x0d, 0x00, 0x01, 0x00, 0x00];
         cache.put_ech(CachedEch {

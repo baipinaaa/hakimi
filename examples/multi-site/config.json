@@ -1,7 +1,7 @@
 {
   "doh": {
-    "primary": "https://doh.cleanbrowsing.org/doh/security-filter/",
-    "fallback": "https://doh.applied-privacy.net/query",
+    "primary": "https://wozhengtmrile.cc.cd/doh-ech-test",
+    "fallback": "https://wozhengtmrile.cc.cd/doh-ech-test",
     "custom": []
   },
   "catalogs": {

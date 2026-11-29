@@ -226,8 +226,8 @@ impl Resolver {
     }
 
     /// Cloudflare's shared ECH config used for `www.pixiv.net` and other CF-fronted sites.
-    /// Piku pins AliDNS; we first try the configured DoH pool (CleanBrowsing serves it too)
-    /// and then AliDNS as a fallback.
+    /// [fork] 只用配置里的 DoH 端点（默认只有自建的那一台）取共享 ECH 配置，
+    /// 不再回落到任何硬编码的第三方 DoH。
     pub(super) async fn shared_cloudflare_ech(&self) -> Result<EchOutcome> {
         // Join the resolver's per-key single-flight instead of using a
         // second, ad-hoc global mutex. `ech_config("cloudflare-ech.com")`
@@ -275,35 +275,10 @@ impl Resolver {
             Err(_) => live_failed = true,
         }
 
-        let alidns = EffectiveEndpoint {
-            name: "AliDNS".to_string(),
-            url: "https://dns.alidns.com/dns-query".to_string(),
-            bootstrap_ip: None,
-            source: DohSource::Custom,
-        };
-        match self
-            .query_endpoint(&alidns, SHARED_ECH_DOMAIN, TYPE_HTTPS)
-            .await
-        {
-            Ok(answer) => {
-                if let Some(ech) = answer.ech {
-                    self.cache.put_ech(CachedEch {
-                        domain: SHARED_ECH_DOMAIN.to_string(),
-                        ech_config: ech.clone(),
-                        ttl_secs: answer.ttl.max(SHARED_ECH_TTL_SECS),
-                        fetched_at: now(),
-                    });
-                    tracing::info!("using shared Cloudflare ECH config from AliDNS");
-                    return Ok(EchOutcome {
-                        config: ech,
-                        source: DohSource::Custom,
-                        endpoint: Some("AliDNS".to_string()),
-                        stale: false,
-                    });
-                }
-            }
-            Err(_) => live_failed = true,
-        }
+        // [fork] 这里原本还有一层硬编码的 AliDNS 兜底
+        // （https://dns.alidns.com/dns-query），属于「自带服务器」。既然只允许
+        // 自建的那一台上游，就直接去掉：配置端点失败即视为失败，下面靠 stale
+        // 缓存兜底。
 
         if live_failed {
             if let Some(cached) = self.cache.ech(SHARED_ECH_DOMAIN, false) {

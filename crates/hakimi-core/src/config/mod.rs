@@ -28,6 +28,8 @@ pub const MAX_SNI_HOSTS_PER_ATTEMPT: usize = 16;
 pub const DEFAULT_CATALOG_IP: &str = "https://gitee.com/mom09/hakimi/raw/master/ips.json";
 
 /// Default remote DoH catalog, shared by the desktop and Android builds.
+/// [fork] 远程 DoH 目录的默认地址。默认配置已把它留空（见 `CatalogSources::default`），
+/// 只有用户手动把 `catalogs.doh` 填回来时才会生效。
 pub const DEFAULT_CATALOG_DOH: &str = "https://gitee.com/mom09/hakimi/raw/master/doh.json";
 
 /// Default source of the download mirror list, shared by every build.
@@ -90,9 +92,12 @@ pub struct DohConfig {
 
 impl Default for DohConfig {
     fn default() -> Self {
+        // [fork] 只保留自建的 ECH DoH 端点，不再内置任何第三方服务器。
+        // primary 与 fallback 指向同一个 URL 时，`build_endpoints()` 会去重成
+        // 单个端点，等于「只有这一台上游」：它挂了就是挂了，不会偷偷回落到别家。
         Self {
-            primary: "https://doh.cleanbrowsing.org/doh/security-filter/".to_string(),
-            fallback: "https://doh.applied-privacy.net/query".to_string(),
+            primary: "https://wozhengtmrile.cc.cd/doh-ech-test".to_string(),
+            fallback: "https://wozhengtmrile.cc.cd/doh-ech-test".to_string(),
             custom: Vec::new(),
         }
     }
@@ -152,7 +157,9 @@ impl Default for CatalogSources {
     fn default() -> Self {
         Self {
             ip: DEFAULT_CATALOG_IP.to_string(),
-            doh: DEFAULT_CATALOG_DOH.to_string(),
+            // [fork] 远程 DoH 目录会把内置的第三方 DoH 服务器重新拉回来，
+            // 这里默认留空即彻底禁用（空字符串 = 不加载远程 DoH 目录）。
+            doh: String::new(),
             ip_mirrors: Vec::new(),
             doh_mirrors: Vec::new(),
             signature_public_key: None,
