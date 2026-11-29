@@ -1390,12 +1390,24 @@ fn validate_route(route: &RoutePolicy, label: &str) -> Result<()> {
             }
             for host in sni {
                 if !host.trim().is_empty() {
-                    normalize_hostname(host).with_context(|| {
+                    // [fork] `fake|verify` entries declare the handshake name and
+                    // the name the certificate is checked against; both have to
+                    // be hosts, but only the first one goes on the wire.
+                    let (handshake, verify) = split_sni_entry(host);
+                    normalize_hostname(handshake).with_context(|| {
                         format!(
                             "{label} attempt {} has an invalid SNI host `{host}`",
                             index + 1
                         )
                     })?;
+                    if let Some(verify) = verify {
+                        normalize_hostname(verify).with_context(|| {
+                            format!(
+                                "{label} attempt {} has an invalid SNI verify host `{host}`",
+                                index + 1
+                            )
+                        })?;
+                    }
                 }
             }
         }
@@ -1465,6 +1477,18 @@ struct Inner {
 
 /// One entry of a fake-SNI candidate list, normalized the way the dialer wants
 /// it: trimmed, lowercase, and `None` for "send no SNI".
+/// [fork] A fake-SNI entry may declare the name to validate after a `|`:
+/// `huggingface.cn|huggingface.cn`. The handshake carries the first part and the
+/// certificate is checked against the second, which lets a CloudFront alias the
+/// filter does not reset stand in for a domain whose own name is blocked.
+/// Validation and the TLS layer share this one definition.
+pub(crate) fn split_sni_entry(value: &str) -> (&str, Option<&str>) {
+    match value.split_once('|') {
+        Some((fake, verify)) if !fake.is_empty() && !verify.is_empty() => (fake, Some(verify)),
+        _ => (value, None),
+    }
+}
+
 pub(crate) fn normalize_sni_candidate(raw: &str) -> Option<String> {
     let value = raw.trim();
     if value.is_empty() {

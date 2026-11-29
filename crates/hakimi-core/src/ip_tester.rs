@@ -230,7 +230,9 @@ impl TlsContext {
             TlsMode::Direct | TlsMode::Ech => dns_name(domain)?,
             TlsMode::FakeSni => match sni {
                 // [fork] `fake|verify` entries hand shake with `fake` only.
-                Some(fake) if !fake.is_empty() => dns_name(split_fake_sni(fake).0)?,
+                Some(fake) if !fake.is_empty() => {
+                    dns_name(crate::config::split_sni_entry(fake).0)?
+                }
                 _ => ServerName::IpAddress(Ipv4Addr::UNSPECIFIED.into()),
             },
         };
@@ -293,7 +295,7 @@ impl TlsContext {
                 // lets through still only holds a certificate for its own name,
                 // so the handshake name and the validated name are separate.
                 let verify = sni
-                    .and_then(|value| split_fake_sni(value).1)
+                    .and_then(|value| crate::config::split_sni_entry(value).1)
                     .unwrap_or(domain);
                 let real = dns_name(verify)?;
                 let inner =
@@ -420,13 +422,8 @@ impl ServerCertVerifier for RealDomainVerifier {
 /// [fork] A fake-SNI entry may carry the name to validate after a `|`:
 /// `huggingface.cn|huggingface.cn` dials the alias and checks the alias
 /// certificate, which is what a CloudFront name that the filter does not reset
-/// can actually offer for a real domain whose own name is blocked.
-fn split_fake_sni(value: &str) -> (&str, Option<&str>) {
-    match value.split_once('|') {
-        Some((fake, verify)) if !fake.is_empty() && !verify.is_empty() => (fake, Some(verify)),
-        _ => (value, None),
-    }
-}
+/// can actually offer for a real domain whose own name is blocked. Validation
+/// lives in [`crate::config::split_sni_entry`] so both layers agree.
 
 fn dns_name(host: &str) -> Result<ServerName<'static>, ConnectError> {
     // The trailing root label is preserved: `host.` resolves to the same server while
