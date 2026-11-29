@@ -229,7 +229,8 @@ impl TlsContext {
         let server_name = match mode {
             TlsMode::Direct | TlsMode::Ech => dns_name(domain)?,
             TlsMode::FakeSni => match sni {
-                Some(fake) if !fake.is_empty() => dns_name(fake)?,
+                // [fork] `fake|verify` entries hand shake with `fake` only.
+                Some(fake) if !fake.is_empty() => dns_name(split_fake_sni(fake).0)?,
                 _ => ServerName::IpAddress(Ipv4Addr::UNSPECIFIED.into()),
             },
         };
@@ -287,7 +288,14 @@ impl TlsContext {
                     .with_no_client_auth()
             }
             TlsMode::FakeSni => {
-                let real = dns_name(domain)?;
+                // [fork] An entry may spell the certificate name out:
+                // `huggingface.cn|huggingface.cn`. A CloudFront alias the filter
+                // lets through still only holds a certificate for its own name,
+                // so the handshake name and the validated name are separate.
+                let verify = sni
+                    .and_then(|value| split_fake_sni(value).1)
+                    .unwrap_or(domain);
+                let real = dns_name(verify)?;
                 let inner =
                     WebPkiServerVerifier::builder_with_provider(self.roots.clone(), provider)
                         .build()
@@ -406,6 +414,17 @@ impl ServerCertVerifier for RealDomainVerifier {
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.inner.supported_verify_schemes()
+    }
+}
+
+/// [fork] A fake-SNI entry may carry the name to validate after a `|`:
+/// `huggingface.cn|huggingface.cn` dials the alias and checks the alias
+/// certificate, which is what a CloudFront name that the filter does not reset
+/// can actually offer for a real domain whose own name is blocked.
+fn split_fake_sni(value: &str) -> (&str, Option<&str>) {
+    match value.split_once('|') {
+        Some((fake, verify)) if !fake.is_empty() && !verify.is_empty() => (fake, Some(verify)),
+        _ => (value, None),
     }
 }
 

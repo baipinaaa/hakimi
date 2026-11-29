@@ -16,8 +16,12 @@ use crate::util::{now, redact_url};
 /// already triggers the hedge, but a single bad round trip must not demote the
 /// endpoint the user configured first.
 const ENDPOINT_FAILURE_THRESHOLD: u32 = 3;
-const ENDPOINT_COOLDOWN_BASE: Duration = Duration::from_secs(30);
-const ENDPOINT_COOLDOWN_MAX: Duration = Duration::from_secs(10 * 60);
+// [fork] The configured pool is a single self-hosted endpoint, so a demotion
+// must not take it out of rotation for long. 3s is short enough that the next
+// real lookup usually lands after it recovered, and the exponential growth
+// still caps at 30s instead of ten minutes.
+const ENDPOINT_COOLDOWN_BASE: Duration = Duration::from_secs(3);
+const ENDPOINT_COOLDOWN_MAX: Duration = Duration::from_secs(30);
 
 /// Upper bound for one health probe, regardless of how the client timeouts are
 /// configured. A probe that outlives this is recorded as a failure: without the

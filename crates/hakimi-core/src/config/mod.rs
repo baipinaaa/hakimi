@@ -156,7 +156,11 @@ pub struct CatalogSources {
 impl Default for CatalogSources {
     fn default() -> Self {
         Self {
-            ip: DEFAULT_CATALOG_IP.to_string(),
+            // [fork] 远程 IP 目录同样默认禁用：它是一份长期不更新的地址表
+            // （Hugging Face 那 6 个 CloudFront 地址早已失效），而组内候选额度
+            // 被它占满后，DoH 现查到的可用地址反而进不来。留空后地址全部由
+            // DoH 现查 + 上次可用缓存提供（见 `engine.rs` 的 no-catalog 提示）。
+            ip: String::new(),
             // [fork] 远程 DoH 目录会把内置的第三方 DoH 服务器重新拉回来，
             // 这里默认留空即彻底禁用（空字符串 = 不加载远程 DoH 目录）。
             doh: String::new(),
@@ -968,36 +972,44 @@ pub fn default_groups() -> Vec<GroupConfig> {
             "https://poipiku.com/",
         ),
         group(
+            // [fork] linux.do 的明文 SNI 在国内会被 RST，只能靠 ECH 才能握手；
+            // 它的静态资源域 ldstatic.com 反而没被墙（实测 CDN 边缘直连 200），
+            // 走直连比绕 ECH 更快也更稳。
+            "linuxdo",
+            "LINUX DO",
+            vec![
+                DomainRule::routed("linux.do", RoutePolicy::ech_shared()),
+                plain("*.linux.do"),
+                DomainRule::routed("ldstatic.com", RoutePolicy::direct()),
+                plain("*.ldstatic.com"),
+            ],
+            RoutePolicy::ech_shared(),
+            true,
+            "https://linux.do/",
+        ),
+        group(
+            // [fork] 真实 SNI `huggingface.co` 在国内会被 RST（实测 os error 10054），
+            // 用自身域名加尾点伪装也没用——那只是同一个名字。同一台 CloudFront
+            // 上的 `huggingface.cn` 不被拦，用 `|` 声明“握手用别名、证书验别名”，
+            // HTTP 层的 Host 仍是 huggingface.co，内容照旧。
             "hf",
             "Hugging Face",
             vec![
                 DomainRule::routed(
                     "huggingface.co",
-                    RoutePolicy::sni(vec![
-                        "huggingface.co.".to_string(),
-                        "www.huggingface.co.".to_string(),
-                    ]),
+                    RoutePolicy::sni(vec!["huggingface.cn|huggingface.cn".to_string()]),
                 ),
                 DomainRule::routed(
                     "www.huggingface.co",
-                    RoutePolicy::sni(vec![
-                        "huggingface.co.".to_string(),
-                        "www.huggingface.co.".to_string(),
-                    ]),
+                    RoutePolicy::sni(vec!["huggingface.cn|huggingface.cn".to_string()]),
                 ),
                 DomainRule::routed(
                     "*.huggingface.co",
-                    RoutePolicy::sni(vec![
-                        "huggingface.co.".to_string(),
-                        "www.huggingface.co.".to_string(),
-                    ]),
+                    RoutePolicy::sni(vec!["huggingface.cn|huggingface.cn".to_string()]),
                 ),
                 DomainRule::routed("*.hf.co", RoutePolicy::direct()),
             ],
-            RoutePolicy::sni(vec![
-                "huggingface.co.".to_string(),
-                "www.huggingface.co.".to_string(),
-            ]),
+            RoutePolicy::sni(vec!["huggingface.cn|huggingface.cn".to_string()]),
             true,
             "https://huggingface.co/",
         ),
@@ -1924,7 +1936,7 @@ mod tests {
     fn defaults_validate_and_match_document() {
         let config = AppConfig::default();
         config.validate().unwrap();
-        assert_eq!(config.groups.len(), 18);
+        assert_eq!(config.groups.len(), 19);
         let x = config.group("x-com").unwrap();
         assert!(x.enabled);
         assert!(x.domains.iter().any(|rule| rule.pattern == "*.twimg.com"));
@@ -1997,17 +2009,15 @@ mod tests {
             config.group("pixiv").unwrap().probe_domains(3),
             vec!["pixiv.net", "www.pixiv.net", "i.pximg.net"]
         );
-        // Hugging Face: the apex needs the trailing root label to survive the
-        // SNI filter, while the download edges under `*.hf.co` are untouched
-        // and must stay on a direct route so downloads need no CA.
+        // Hugging Face: the apex name is reset by the filter, so the alias
+        // `huggingface.cn` (same CloudFront distribution) carries the handshake
+        // and its own certificate is the one validated; the download edges under
+        // `*.hf.co` are untouched and stay on a direct route so downloads need no CA.
         let hf = config.group("hf").unwrap();
         assert!(hf.enabled);
         assert_eq!(
             hf.route_for("huggingface.co"),
-            &RoutePolicy::sni(vec![
-                "huggingface.co.".to_string(),
-                "www.huggingface.co.".to_string()
-            ])
+            &RoutePolicy::sni(vec!["huggingface.cn|huggingface.cn".to_string()])
         );
         assert_eq!(hf.route_for("us.aws.cdn.hf.co"), &RoutePolicy::direct());
         let matcher = config.matcher().unwrap();
