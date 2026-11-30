@@ -16,6 +16,11 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # BoringSSL（挑战站点的拟真客户端）在 Windows x64 上要靠 NASM 汇编。
+      - name: Install NASM
+        run: choco install nasm --no-progress -y
+        shell: pwsh
+
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: windows-core
