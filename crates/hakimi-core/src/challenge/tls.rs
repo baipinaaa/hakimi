@@ -28,9 +28,10 @@ pub fn chrome() -> TlsProfile {
     TlsProfile {
         grease: true,
         permute_extensions: true,
-        // Chrome 还会带 P-521 与 X25519MLKEM768；后者需要更新的 BoringSSL，
-        // 这里保持与 akamai 记录一致的前三组即可。
-        curves: "X25519:P-256:P-384",
+        // Chrome 131 起默认启用混合密钥交换，149 的首选组就是 X25519MLKEM768。
+        // 只声明 Chrome 的 UA 却不发这个组，Cloudflare 会直接挂起连接 —— 实测
+        // 请求里一带上 sec-fetch-*，二十秒内一个字节都不回。
+        curves: "X25519MLKEM768:X25519:P-256:P-384",
     }
 }
 
@@ -55,9 +56,17 @@ pub fn connector(profile: TlsProfile, alpn: &[&[u8]], verify: bool) -> Result<Ss
 
     builder.set_grease_enabled(profile.grease);
     builder.set_permute_extensions(profile.permute_extensions);
-    builder
-        .set_curves_list(profile.curves)
-        .map_err(|error| anyhow!("设置曲线清单失败: {error}"))?;
+    // 组名在不同 BoringSSL 版本间变过（X25519MLKEM768 / X25519Kyber768Draft00），
+    // 认不出来就退回纯经典组，别让整条链路因为一个名字直接失败。
+    if let Err(error) = builder.set_curves_list(profile.curves) {
+        tracing::warn!(
+            "[challenge] 曲线列表 {} 不被接受（{error}），回退到 X25519:P-256:P-384",
+            profile.curves
+        );
+        builder
+            .set_curves_list("X25519:P-256:P-384")
+            .map_err(|error| anyhow!("设置曲线清单失败: {error}"))?;
+    }
     builder
         .set_min_proto_version(Some(SslVersion::TLS1_2))
         .map_err(|error| anyhow!("设置最低 TLS 版本失败: {error}"))?;
