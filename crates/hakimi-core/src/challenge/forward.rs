@@ -52,25 +52,41 @@ pub async fn send(
         .map_err(|error| anyhow!("读取请求体失败: {error}"))?
         .to_bytes();
 
-    let mut last_error = None;
+    // 逐个候选真连。失败原因全部留下：只报最后一条时，最后一个候选往往是
+    // 本机根本没有出口的 IPv6，报出来的是 10051，真正的原因（前面那几个
+    // IPv4 的证书或 ECH 失败）反而被盖掉了。
+    let mut failures: Vec<String> = Vec::new();
     while let Some(plan) = cursor.next_plan().await {
         let started = Instant::now();
+        tracing::info!(
+            "[challenge] {host} 尝试 mode={:?} ip={} sni={:?}",
+            plan.mode,
+            plan.ip,
+            plan.sni
+        );
         match attempt(&plan, &parts, &body).await {
             Ok(response) => {
                 cursor.note_success(Arc::new(plan), started.elapsed().as_millis() as u64);
                 return Ok(response);
             }
             Err((reason, detail)) => {
-                last_error = Some(detail.clone());
+                tracing::info!(
+                    "[challenge] {host} 失败 mode={:?} ip={} reason={reason:?} {detail}",
+                    plan.mode,
+                    plan.ip
+                );
+                if failures.len() < 4 {
+                    failures.push(detail.clone());
+                }
                 cursor.note_failure(&plan, reason, detail);
             }
         }
     }
 
-    Err(match last_error {
-        Some(detail) => anyhow!("挑战链路的候选全部失败，最后一次: {detail}"),
-        None => anyhow!("挑战链路没有可用候选"),
-    })
+    if failures.is_empty() {
+        return Err(anyhow!("挑战链路没有可用候选"));
+    }
+    Err(anyhow!("挑战链路的候选全部失败: {}", failures.join(" | ")))
 }
 
 /// 用一条候选计划完成 TCP + TLS + HTTP/2 请求。
@@ -106,12 +122,13 @@ async fn exchange(
     };
     let verify = plan.verify != VerifyMode::Off;
 
+    // ALPN 与 Chrome 对齐：h2 优先，但保留 http/1.1 兜底。
     let stream = tls::connect(
         stream,
         &sni,
         tls::chrome(),
         plan.ech_config.as_deref(),
-        &[b"h2"],
+        &[b"h2", b"http/1.1"],
         verify,
     )
     .await?;
