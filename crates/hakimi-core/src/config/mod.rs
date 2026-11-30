@@ -225,6 +225,11 @@ pub struct AdvancedConfig {
     /// scoring, failure switching) is bypassed. Dropping the header keeps the
     /// browser on TCP. Turn it off only if a site refuses to work without h3.
     pub block_quic: bool,
+    /// [fork] 拟真客户端（BoringSSL + 可配置 h2）。
+    ///
+    /// 默认关闭：只有命中 `domains` 的站点才切过去，其余请求仍然走
+    /// `hyper` + `rustls`。打开它意味着那些站点会失去连接池复用。
+    pub challenge: ChallengeConfig,
     /// Idle timeout for pooled upstream HTTP/1.1 and HTTP/2 connections.
     pub upstream_idle_secs: u64,
     /// Maximum idle HTTP/1.1 connections kept per authority. Image hosts in
@@ -358,6 +363,46 @@ impl Default for DownloadConfig {
     }
 }
 
+/// [fork] 挑战站点的拟真客户端开关。
+///
+/// 与 `blockQuic` 一样默认关闭：一旦打开，命中的站点不再复用连接池，也不会
+/// 参与 `http1Hosts` 那条渠，所以只该给真正被 Bot Management 拦住的站点用。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChallengeConfig {
+    /// 打开后，`domains` 里列出的站点改走 BoringSSL + 可配置 h2。
+    pub enabled: bool,
+    /// 走拟真客户端的域名，支持 `*.example.com` 前缀通配。
+    pub domains: Vec<String>,
+}
+
+impl Default for ChallengeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            // [fork] 默认只给 linux.do：它是唯一实测「不伪装就必被 CF 挑战」的站点。
+            domains: vec!["linux.do".to_string(), "*.linux.do".to_string()],
+        }
+    }
+}
+
+impl ChallengeConfig {
+    /// 大小写无关、忽略尾部根标签；`*.` 前缀同时匹配根域本身。
+    pub fn matches(&self, host: &str) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        self.domains.iter().any(|pattern| {
+            let pattern = pattern.trim().to_ascii_lowercase();
+            match pattern.strip_prefix("*.") {
+                Some(suffix) => host == suffix || host.ends_with(&format!(".{suffix}")),
+                None => host == pattern,
+            }
+        })
+    }
+}
+
 impl Default for AdvancedConfig {
     fn default() -> Self {
         Self {
@@ -372,6 +417,7 @@ impl Default for AdvancedConfig {
             prewarm_concurrency: 8,
             plan_cache_secs: 600,
             block_quic: true,
+            challenge: ChallengeConfig::default(),
             // A lean background profile: idle connections are the biggest
             // per-connection cost, and the proxy sits idle most of the time.
             upstream_idle_secs: 120,

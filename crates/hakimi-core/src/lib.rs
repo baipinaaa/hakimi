@@ -25,6 +25,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 mod bench;
 pub mod ca;
 pub mod cache;
+#[cfg(not(target_os = "android"))]
+pub mod challenge;
 pub mod catalog;
 pub mod config;
 pub mod decision;

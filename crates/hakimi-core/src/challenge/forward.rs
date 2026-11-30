@@ -1,0 +1,186 @@
+//! [fork] 把命中挑战白名单的请求交给 BoringSSL + 可配置 h2。
+//!
+//! 只有 `advanced.challenge.domains` 里列出的域名会走到这里，其余请求仍然走
+//! `hyper` + `rustls` 那条调好的链路。
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, Result};
+use http::{Request, Response};
+use http_body_util::BodyExt;
+use hyper::body::Incoming;
+use tokio::net::TcpStream;
+use tokio::time::timeout;
+
+use crate::config::VerifyMode;
+use crate::decision::ConnectPlan;
+use crate::proxy::{ProxyBody, ProxyContext};
+use crate::strategy::{FailureReason, TlsMode};
+
+use super::tls;
+
+/// 整条链路（TCP → TLS → h2 → 响应头）的上限。
+const CHALLENGE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// 该域名是否要求走拟真客户端。
+pub fn enabled_for(ctx: &ProxyContext, host: &str) -> bool {
+    ctx.config.snapshot().advanced.challenge.matches(host)
+}
+
+/// 用挑战链路发一次请求。
+///
+/// 失败时直接报错：请求体已经被读成了 `Bytes`，没有可供下游重放的东西，这条
+/// 路径的语义就是「要么像 Chrome，要么明确失败」。
+pub async fn send(
+    ctx: &ProxyContext,
+    req: Request<Incoming>,
+    host: &str,
+    port: u16,
+) -> Result<Response<ProxyBody>> {
+    let mut cursor = match ctx.engine.route_normalized(host, port, true) {
+        crate::decision::Route::Group(cursor) => *cursor,
+        crate::decision::Route::Bypass(_) | crate::decision::Route::Blocked(_) => {
+            return Err(anyhow!("{host} 不在任何站点组里，挑战链路没有候选地址"))
+        }
+    };
+
+    let (parts, body) = req.into_parts();
+    let body = body
+        .collect()
+        .await
+        .map_err(|error| anyhow!("读取请求体失败: {error}"))?
+        .to_bytes();
+
+    let mut last_error = None;
+    while let Some(plan) = cursor.next_plan().await {
+        let started = Instant::now();
+        match attempt(&plan, &parts, &body).await {
+            Ok(response) => {
+                cursor.note_success(Arc::new(plan), started.elapsed().as_millis() as u64);
+                return Ok(response);
+            }
+            Err((reason, detail)) => {
+                last_error = Some(detail.clone());
+                cursor.note_failure(&plan, reason, detail);
+            }
+        }
+    }
+
+    Err(match last_error {
+        Some(detail) => anyhow!("挑战链路的候选全部失败，最后一次: {detail}"),
+        None => anyhow!("挑战链路没有可用候选"),
+    })
+}
+
+/// 用一条候选计划完成 TCP + TLS + HTTP/2 请求。
+async fn attempt(
+    plan: &ConnectPlan,
+    parts: &http::request::Parts,
+    body: &bytes::Bytes,
+) -> Result<Response<ProxyBody>, (FailureReason, String)> {
+    match timeout(CHALLENGE_TIMEOUT, exchange(plan, parts, body)).await {
+        Ok(Ok(response)) => Ok(response),
+        Ok(Err(error)) => Err((classify(&error), format!("{error:#}"))),
+        Err(_) => Err((
+            FailureReason::TlsTimeout,
+            format!("挑战链路超过 {CHALLENGE_TIMEOUT:?}"),
+        )),
+    }
+}
+
+async fn exchange(
+    plan: &ConnectPlan,
+    parts: &http::request::Parts,
+    body: &bytes::Bytes,
+) -> Result<Response<ProxyBody>> {
+    let stream = TcpStream::connect((plan.ip, plan.port))
+        .await
+        .map_err(|error| anyhow!("连接 {}:{} 失败: {error}", plan.ip, plan.port))?;
+
+    // `FakeSni` 用配置的别名握手；`Real`/`Ech` 用域名本身。校验名与 SNI 保持
+    // 一致，因为 CloudFront 这类前置只签自己名字的证书。
+    let sni = match plan.mode {
+        TlsMode::FakeSni => plan.sni.clone().unwrap_or_else(|| plan.domain.clone()),
+        _ => plan.domain.clone(),
+    };
+    let verify = plan.verify != VerifyMode::Off;
+
+    let stream = tls::connect(
+        stream,
+        &sni,
+        tls::chrome(),
+        plan.ech_config.as_deref(),
+        &[b"h2"],
+        verify,
+    )
+    .await?;
+
+    let (mut sender, connection) = http2::client::handshake(stream)
+        .await
+        .map_err(|error| anyhow!("HTTP/2 握手失败: {error}"))?;
+    tokio::spawn(async move {
+        if let Err(error) = connection.await {
+            log::debug!("挑战链路的 HTTP/2 连接结束: {error}");
+        }
+    });
+
+    let mut request = Request::builder()
+        .method(parts.method.clone())
+        .uri(&parts.uri)
+        .version(http::Version::HTTP_2);
+    for (name, value) in parts.headers.iter() {
+        // 逐跳头由 h2 自己生成；`host` 会被 :authority 取代。
+        if matches!(
+            name.as_str(),
+            "connection" | "proxy-connection" | "keep-alive" | "transfer-encoding" | "upgrade" | "host"
+        ) {
+            continue;
+        }
+        request = request.header(name, value);
+    }
+    let request = request
+        .body(body.clone())
+        .map_err(|error| anyhow!("构造 HTTP/2 请求失败: {error}"))?;
+
+    let response = sender
+        .send_request(request, true)
+        .map_err(|error| anyhow!("发送 HTTP/2 请求失败: {error}"))?
+        .await
+        .map_err(|error| anyhow!("读取 HTTP/2 响应头失败: {error}"))?;
+
+    let (head, mut incoming) = response.into_parts();
+    let mut collected = Vec::new();
+    while let Some(frame) = incoming.frame().await {
+        let frame = frame.map_err(|error| anyhow!("读取 HTTP/2 响应体失败: {error}"))?;
+        if let Some(data) = frame.data_ref() {
+            collected.extend_from_slice(data);
+        }
+    }
+
+    let mut builder = Response::builder().status(head.status);
+    for (name, value) in head.headers.iter() {
+        if matches!(
+            name.as_str(),
+            "connection" | "proxy-connection" | "keep-alive" | "transfer-encoding"
+        ) {
+            continue;
+        }
+        builder = builder.header(name, value);
+    }
+    builder
+        .body(ProxyBody::full(collected))
+        .map_err(|error| anyhow!("构造响应失败: {error}"))
+}
+
+/// 把底层错误归到已有的失败分类里，好让 IP 评分与状态页沿用同一套标签。
+fn classify(error: &anyhow::Error) -> FailureReason {
+    let text = format!("{error:#}");
+    if text.contains("证书") || text.contains("certificate") {
+        FailureReason::CertInvalid
+    } else if text.contains("Tcp") || text.contains("连接") {
+        FailureReason::TcpUnreachable
+    } else {
+        FailureReason::TlsError
+    }
+}

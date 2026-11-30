@@ -46,6 +46,13 @@ webpki-roots.workspace = true
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 dirs.workspace = true
+# [fork] 挑战站点要摆出 Chrome 的 TLS / HTTP/2 指纹：
+# - boring: BoringSSL，能发 GREASE、打乱扩展顺序、把 DoH 拿到的 ECHConfigList 塞进 ClientHello
+# - http2: 按 Chrome 的顺序发 SETTINGS 与伪头（上游 h2 把两处都写死了）
+# Android 走 JNI 复用同一份 core，但交叉编译不带 BoringSSL，所以锁在这个平台段里。
+boring = { git = "https://github.com/cloudflare/boring", tag = "v5.6.1" }
+tokio-boring = { git = "https://github.com/cloudflare/boring", tag = "v5.6.1" }
+http2 = { git = "https://github.com/0x676e67/http2", branch = "master" }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"

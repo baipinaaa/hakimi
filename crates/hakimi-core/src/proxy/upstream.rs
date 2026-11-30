@@ -410,6 +410,16 @@ async fn forward_with_uri(
     upgrade_requested: bool,
     client_upgrade: Option<OnUpgrade>,
 ) -> std::result::Result<Response<ProxyBody>, String> {
+    // [fork] 命中挑战白名单的站点走拟真客户端：rustls 没有 GREASE 也没有扩展乱序，
+    // `h2` 上游又固定了 SETTINGS 与伪头顺序，两层指纹都拼不出 Chrome 的样子。
+    // 这里提前分流，后面的连接池逻辑对这些站点不生效。
+    #[cfg(not(target_os = "android"))]
+    if super::challenge::forward::enabled_for(ctx, host) {
+        return super::challenge::forward::send(ctx, req, host, port)
+            .await
+            .map_err(|error| format!("挑战链路失败: {error:#}"));
+    }
+
     let is_get = req.method() == Method::GET;
     let has_range = req.headers().contains_key(header::RANGE);
     let rule_uri = upstream_uri;
