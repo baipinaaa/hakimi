@@ -414,10 +414,12 @@ async fn forward_with_uri(
     // `h2` 上游又固定了 SETTINGS 与伪头顺序，两层指纹都拼不出 Chrome 的样子。
     // 这里提前分流，后面的连接池逻辑对这些站点不生效。
     #[cfg(not(target_os = "android"))]
-    if super::challenge::forward::enabled_for(ctx, host) {
-        return super::challenge::forward::send(ctx, req, host, port)
-            .await
-            .map_err(|error| format!("挑战链路失败: {error:#}"));
+    {
+        if crate::challenge::forward::enabled_for(ctx, host) {
+            return crate::challenge::forward::send(ctx, req, host, port)
+                .await
+                .map_err(|error| format!("挑战链路失败: {error:#}"));
+        }
     }
 
     let is_get = req.method() == Method::GET;

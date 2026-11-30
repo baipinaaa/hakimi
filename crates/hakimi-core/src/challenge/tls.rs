@@ -5,7 +5,8 @@
 //! 恰好同时看这几点，所以挑战站点单独走这条路径，普通站点继续用 rustls。
 
 use anyhow::{anyhow, Result};
-use boring::ssl::{SslConnector, SslMethod, SslVerifyMode, SslVersion};
+use boring::ssl::{Ssl, SslConnector, SslMethod, SslVerifyMode, SslVersion};
+use std::pin::Pin;
 use tokio::net::TcpStream;
 use tokio_boring::SslStream;
 
@@ -47,8 +48,9 @@ fn alpn_wire(protos: &[&[u8]]) -> Vec<u8> {
 
 /// 构造一个带指纹的 `SslConnector`。
 ///
-/// `ech` 是 DoH 拿到的 ECHConfigList 原始字节；`None` 表示这次不试 ECH。
-pub fn connector(profile: TlsProfile, ech: Option<&[u8]>, alpn: &[&[u8]], verify: bool) -> Result<SslConnector> {
+/// ECHConfigList 不在这里设：BoringSSL 的 `set_ech_config_list` 是 per-SSL 的，
+/// 要等 `into_ssl()` 拿到具体的 `Ssl` 之后才能真正填进去，见 [`connect`]。
+pub fn connector(profile: TlsProfile, alpn: &[&[u8]], verify: bool) -> Result<SslConnector> {
     let mut builder = SslConnector::builder(SslMethod::tls())
         .map_err(|error| anyhow!("初始化 BoringSSL 失败: {error}"))?;
 
@@ -68,12 +70,6 @@ pub fn connector(profile: TlsProfile, ech: Option<&[u8]>, alpn: &[&[u8]], verify
             .map_err(|error| anyhow!("设置 ALPN 失败: {error}"))?;
     }
 
-    if let Some(list) = ech {
-        builder
-            .set_ech_config_list(list)
-            .map_err(|error| anyhow!("设置 ECHConfigList 失败: {error}"))?;
-    }
-
     if !verify {
         builder.set_verify(SslVerifyMode::NONE);
     }
@@ -90,13 +86,26 @@ pub async fn connect(
     alpn: &[&[u8]],
     verify: bool,
 ) -> Result<SslStream<TcpStream>> {
-    let connector = connector(profile, ech, alpn, verify)?;
+    let connector = connector(profile, alpn, verify)?;
     let config = connector
         .configure()
         .map_err(|error| anyhow!("准备 BoringSSL 连接失败: {error}"))?;
-    tokio_boring::connect(config, domain, stream)
+    let mut ssl: Ssl = config
+        .into_ssl(domain)
+        .map_err(|error| anyhow!("构造 SSL 对象失败: {error}"))?;
+
+    if let Some(list) = ech {
+        ssl.set_ech_config_list(list)
+            .map_err(|error| anyhow!("设置 ECHConfigList 失败: {error}"))?;
+    }
+
+    let mut stream = SslStream::new(ssl, stream)
+        .map_err(|error| anyhow!("创建 TLS 流失败: {error}"))?;
+    Pin::new(&mut stream)
+        .connect()
         .await
-        .map_err(|error| anyhow!("BoringSSL 握手失败: {error}"))
+        .map_err(|error| anyhow!("BoringSSL 握手失败: {error}"))?;
+    Ok(stream)
 }
 
 #[cfg(test)]
@@ -113,22 +122,25 @@ mod tests {
 
     #[test]
     fn chrome_profile_builds_a_connector() {
-        let connector = connector(chrome(), None, &[b"h2", b"http/1.1"], true)
+        let connector = connector(chrome(), &[b"h2", b"http/1.1"], true)
             .expect("BoringSSL 应该接受这组参数");
-        // 握手之前就能看到 ALPN 已排好，说明 set_alpn_protos 生效了。
         let _ = connector;
     }
 
     #[test]
-    fn ech_config_list_is_accepted() {
+    fn ech_config_list_is_accepted_on_the_ssl() {
         // 结构合法但内容随机的 ECHConfigList：BoringSSL 只做长度与版本校验，
-        // 接受说明调用链通了；真正的握手在测试里不发起。
+        // 接受说明「connector → into_ssl → set_ech_config_list」这条链是通的。
         let mut list = vec![0xfe, 0x0d, 0x00, 0x20];
         list.extend(std::iter::repeat_n(0u8, 32));
         let mut framed = Vec::with_capacity(list.len() + 4);
         framed.extend_from_slice(&[0x00, 0x00]);
         framed.extend_from_slice(&(list.len() as u16).to_be_bytes());
         framed.extend_from_slice(&list);
-        assert!(connector(chrome(), Some(&framed), &[b"h2"], false).is_ok());
+
+        let connector = connector(chrome(), &[b"h2"], false).expect("connector");
+        let config = connector.configure().expect("configure");
+        let mut ssl = config.into_ssl("example.com").expect("into_ssl");
+        assert!(ssl.set_ech_config_list(&framed).is_ok());
     }
 }

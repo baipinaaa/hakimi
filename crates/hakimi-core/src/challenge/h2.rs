@@ -5,7 +5,8 @@
 //! `0x676e67/http2` 把两处都做成可配置，这里给出 Chrome 的那一组取值，顺序
 //! 本身就是指纹，改动前先对照 `tls.peet.ws` 的 akamai 段。
 
-use http2::frame::{PseudoId, PseudoOrder, SettingId, SettingsOrder};
+// `frame` 模块在默认 feature 下是私有的，`client` 把它重新导出了。
+use http2::client::{PseudoId, PseudoOrder, SettingId, SettingsOrder};
 
 /// Chrome 依次发送的四项 SETTINGS。顺序是指纹的一部分，不要重排。
 pub const CHROME_SETTINGS_ORDER: [SettingId; 4] = [

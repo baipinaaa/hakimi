@@ -110,5 +110,3 @@ fn run_update(layout: &distro::Layout) -> Result<()> {
     }
     Ok(())
 }
-
-#[cfg(test)]

@@ -121,7 +121,7 @@ async fn exchange(
         .map_err(|error| anyhow!("HTTP/2 握手失败: {error}"))?;
     tokio::spawn(async move {
         if let Err(error) = connection.await {
-            log::debug!("挑战链路的 HTTP/2 连接结束: {error}");
+            tracing::debug!("挑战链路的 HTTP/2 连接结束: {error}");
         }
     });
 
@@ -140,12 +140,20 @@ async fn exchange(
         request = request.header(name, value);
     }
     let request = request
-        .body(body.clone())
+        .body(())
         .map_err(|error| anyhow!("构造 HTTP/2 请求失败: {error}"))?;
 
-    let response = sender
-        .send_request(request, true)
-        .map_err(|error| anyhow!("发送 HTTP/2 请求失败: {error}"))?
+    // `send_request` 只接请求头，body 要通过返回的 `SendStream` 单独写。
+    let (response_future, mut request_body) = sender
+        .send_request(request, body.is_empty())
+        .map_err(|error| anyhow!("发送 HTTP/2 请求失败: {error}"))?;
+    if !body.is_empty() {
+        request_body
+            .send_data(body.clone(), true)
+            .await
+            .map_err(|error| anyhow!("写入 HTTP/2 请求体失败: {error}"))?;
+    }
+    let response = response_future
         .await
         .map_err(|error| anyhow!("读取 HTTP/2 响应头失败: {error}"))?;
 
