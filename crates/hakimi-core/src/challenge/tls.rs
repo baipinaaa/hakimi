@@ -35,7 +35,12 @@ extern "C" {
 pub struct TlsProfile {
     /// 是否在扩展/套件/曲线里插入 GREASE 值。Chrome 默认开。
     pub grease: bool,
-    /// 是否让 BoringSSL 打乱扩展顺序。Chrome 默认开。
+    /// 是否让 BoringSSL 打乱扩展顺序。
+    ///
+    /// **Chrome 不开**：本机 Chromium 157 连抓两次，扩展顺序完全一致
+    /// （`18,13,35,65037,17613,GREASE,43,16,11,0,51,27,65281,10,5,23,45`），
+    /// 只有 GREASE 的随机值在变。开着 permute 反而把自己打乱成一份没有浏览器
+    /// 会发出的顺序 —— 这是之前 JA3 一直对不上的最大单项差异。
     pub permute_extensions: bool,
     /// 密码套件，`set_cipher_list` 语法，顺序即发送顺序。
     pub ciphers: &'static str,
@@ -67,7 +72,8 @@ const CHROME_H2_SETTINGS: [u8; 33] = [
 pub fn chrome() -> TlsProfile {
     TlsProfile {
         grease: true,
-        permute_extensions: true,
+        // 关掉：扩展顺序本身就是指纹的一部分（见字段注释）。
+        permute_extensions: false,
         // Chrome 131 起默认启用混合密钥交换，149 的首选组就是 X25519MLKEM768。
         // 只声明 Chrome 的 UA 却不发这个组，Cloudflare 会直接挂起连接 —— 实测
         // 请求里一带上 sec-fetch-*，二十秒内一个字节都不回。
