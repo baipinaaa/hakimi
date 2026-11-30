@@ -5,7 +5,7 @@
 //! 恰好同时看这几点，所以挑战站点单独走这条路径，普通站点继续用 rustls。
 
 use anyhow::{anyhow, Result};
-use boring::ssl::{Ssl, SslConnector, SslMethod, SslVerifyMode, SslVersion};
+use boring::ssl::{Ssl, SslConnector, SslConnectorBuilder, SslMethod, SslVerifyMode, SslVersion};
 use tokio::net::TcpStream;
 use tokio_boring::SslStream;
 
@@ -69,11 +69,90 @@ pub fn connector(profile: TlsProfile, alpn: &[&[u8]], verify: bool) -> Result<Ss
             .map_err(|error| anyhow!("设置 ALPN 失败: {error}"))?;
     }
 
-    if !verify {
+    if verify {
+        install_system_roots(&mut builder)?;
+    } else {
         builder.set_verify(SslVerifyMode::NONE);
     }
 
     Ok(builder.build())
+}
+
+/// BoringSSL 不带任何根证书，`SslConnector::builder` 也不会去读系统存储。
+/// 不装根时握手会停在 `unable to get local issuer certificate`——ECH 明明
+/// 握手成功了，却因为没根而被判成 CertInvalid。
+#[cfg(windows)]
+fn install_system_roots(builder: &mut SslConnectorBuilder) -> Result<()> {
+    use std::ffi::c_void;
+    use boring::x509::store::X509StoreBuilder;
+    use boring::x509::X509;
+    use windows_sys::Win32::Security::Cryptography::{
+        CertCloseStore, CertEnumCertificatesInStore, CertOpenStore, CERT_CONTEXT,
+        CERT_STORE_PROV_SYSTEM_W, CERT_SYSTEM_STORE_CURRENT_USER, CERT_SYSTEM_STORE_LOCAL_MACHINE,
+    };
+
+    let mut store = X509StoreBuilder::new()?;
+    let mut added = 0usize;
+    let mut skipped = 0usize;
+
+    // 机器级与用户级都读：有的环境（受限账号、CI runner）只有其中一边有根证书。
+    for flags in [CERT_SYSTEM_STORE_LOCAL_MACHINE, CERT_SYSTEM_STORE_CURRENT_USER] {
+        for name in ["ROOT\0", "CA\0"] {
+            let wide: Vec<u16> = name.encode_utf16().collect();
+            let handle = unsafe {
+                CertOpenStore(
+                    CERT_STORE_PROV_SYSTEM_W,
+                    0,
+                    0,
+                    flags,
+                    wide.as_ptr() as *const c_void,
+                )
+            };
+            if handle.is_null() {
+                continue;
+            }
+            let mut current: *const CERT_CONTEXT = std::ptr::null();
+            loop {
+                current = unsafe { CertEnumCertificatesInStore(handle, current) };
+                if current.is_null() {
+                    break;
+                }
+                let context = unsafe { &*current };
+                let der = unsafe {
+                    std::slice::from_raw_parts(
+                        context.pbCertEncoded,
+                        context.cbCertEncoded as usize,
+                    )
+                };
+                match X509::from_der(der) {
+                    Ok(cert) => {
+                        if store.add_cert(cert).is_ok() {
+                            added += 1;
+                        } else {
+                            skipped += 1;
+                        }
+                    }
+                    Err(_) => skipped += 1,
+                }
+            }
+            unsafe { CertCloseStore(handle, 0) };
+        }
+    }
+
+    tracing::info!("[challenge] 已载入 {added} 张系统证书作为上游信任锚（跳过 {skipped} 张）");
+    if added == 0 {
+        return Err(anyhow!("系统证书存储里没有可用的根证书"));
+    }
+    builder.set_verify_cert_store(store.build())?;
+    builder.set_verify(SslVerifyMode::PEER);
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn install_system_roots(builder: &mut SslConnectorBuilder) -> Result<()> {
+    builder.set_default_verify_paths()?;
+    builder.set_verify(SslVerifyMode::PEER);
+    Ok(())
 }
 
 /// 在已经连通的 TCP 上做一次带指纹（可选 ECH）的 TLS 握手。
