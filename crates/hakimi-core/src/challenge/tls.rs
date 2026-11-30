@@ -6,6 +6,7 @@
 
 use anyhow::{anyhow, Result};
 use boring::ssl::{Ssl, SslConnector, SslConnectorBuilder, SslMethod, SslVerifyMode, SslVersion};
+use foreign_types::ForeignType;
 use tokio::net::TcpStream;
 use tokio_boring::SslStream;
 
