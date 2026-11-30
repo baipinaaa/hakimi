@@ -5,7 +5,6 @@
 //! 恰好同时看这几点，所以挑战站点单独走这条路径，普通站点继续用 rustls。
 
 use anyhow::{anyhow, Result};
-use boring::ffi;
 use boring::ssl::{Ssl, SslConnector, SslConnectorBuilder, SslMethod, SslVerifyMode, SslVersion};
 use tokio::net::TcpStream;
 use tokio_boring::SslStream;
@@ -16,7 +15,10 @@ use tokio_boring::SslStream;
 // 独有的扩展，也是"声称 Chrome 却不发 ALPS"最容易被 bot 判定抓住的地方。
 #[cfg(not(target_os = "android"))]
 extern "C" {
-    fn SSL_CTX_set_alps_use_new_codepoint(ctx: *mut ffi::SSL_CTX, enable: std::os::raw::c_int);
+    fn SSL_CTX_set_alps_use_new_codepoint(
+        ctx: *mut std::ffi::c_void,
+        enable: std::os::raw::c_int,
+    );
 }
 
 /// 一组可以原样复现的 TLS 指纹参数。
@@ -85,7 +87,7 @@ pub fn connector(profile: TlsProfile, alpn: &[&[u8]], verify: bool) -> Result<Ss
     builder.enable_ocsp_stapling();
     // ALPS（application_settings, 0x44cd）。
     unsafe {
-        SSL_CTX_set_alps_use_new_codepoint(builder.as_ptr(), 1);
+        SSL_CTX_set_alps_use_new_codepoint(builder.as_ptr().cast(), 1);
     }
     // 组名在不同 BoringSSL 版本间变过（X25519MLKEM768 / X25519Kyber768Draft00），
     // 认不出来就退回纯经典组，别让整条链路因为一个名字直接失败。
