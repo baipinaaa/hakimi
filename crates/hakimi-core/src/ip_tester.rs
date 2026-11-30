@@ -314,10 +314,7 @@ impl TlsContext {
         let server_name = match mode {
             TlsMode::Direct | TlsMode::Ech => dns_name(domain)?,
             TlsMode::FakeSni => match sni {
-                // [fork] `fake|verify` entries hand shake with `fake` only.
-                Some(fake) if !fake.is_empty() => {
-                    dns_name(crate::config::split_sni_entry(fake).0)?
-                }
+                Some(fake) if !fake.is_empty() => dns_name(fake)?,
                 _ => ServerName::IpAddress(Ipv4Addr::UNSPECIFIED.into()),
             },
         };
@@ -383,14 +380,7 @@ impl TlsContext {
                     .with_no_client_auth()
             }
             TlsMode::FakeSni => {
-                // [fork] An entry may spell the certificate name out:
-                // `huggingface.cn|huggingface.cn`. A CloudFront alias the filter
-                // lets through still only holds a certificate for its own name,
-                // so the handshake name and the validated name are separate.
-                let verify = sni
-                    .and_then(|value| crate::config::split_sni_entry(value).1)
-                    .unwrap_or(domain);
-                let real = dns_name(verify)?;
+                let real = dns_name(domain)?;
                 let inner =
                     WebPkiServerVerifier::builder_with_provider(self.roots.clone(), provider)
                         .build()
@@ -589,11 +579,9 @@ impl ServerCertVerifier for NoCertVerifier {
     }
 }
 
-/// [fork] A fake-SNI entry may carry the name to validate after a `|`:
-/// `huggingface.cn|huggingface.cn` dials the alias and checks the alias
-/// certificate, which is what a CloudFront name that the filter does not reset
-/// can actually offer for a real domain whose own name is blocked. Validation
-/// lives in [`crate::config::split_sni_entry`] so both layers agree.
+/// [fork] A CloudFront alias that the filter does not reset still only holds a
+/// certificate for its own name, so groups that dial one set `verify` to
+/// [`VerifyMode::Sni`] and let that name stand in for the real one.
 
 fn dns_name(host: &str) -> Result<ServerName<'static>, ConnectError> {
     // The trailing root label is preserved: `host.` resolves to the same server while

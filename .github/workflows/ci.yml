@@ -30,3 +30,28 @@ jobs:
       # 健康端点，再跑一遍 CA 模块的单元测试。
       - name: Proxy & CA smoke
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/ci/ca-smoke.ps1
+
+  # 风格与 lint 闸门。当前只收集、不阻塞：本 fork 的定制代码还没有全部
+  # rustfmt 化，先把问题摊在日志里逐条修，修完把 continue-on-error 去掉。
+  lint:
+    name: Rustfmt & Clippy
+    runs-on: windows-latest
+    continue-on-error: true
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-lint
+
+      - name: Rustfmt
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy -p hakimi-core -p hakimi-ui --all-targets --locked -- -D warnings

@@ -1006,32 +1006,36 @@ pub fn default_groups() -> Vec<GroupConfig> {
             true,
             "https://linux.do/",
         ),
-        group(
+        {
             // [fork] 真实 SNI `huggingface.co` 在国内会被 RST（实测 os error 10054），
             // 用自身域名加尾点伪装也没用——那只是同一个名字。同一台 CloudFront
-            // 上的 `huggingface.cn` 不被拦，用 `|` 声明“握手用别名、证书验别名”，
+            // 上的 `huggingface.cn` 不被拦：握手用它，证书也按它校验（VerifyMode::Sni），
             // HTTP 层的 Host 仍是 huggingface.co，内容照旧。
-            "hf",
-            "Hugging Face",
-            vec![
-                DomainRule::routed(
-                    "huggingface.co",
-                    RoutePolicy::sni(vec!["huggingface.cn|huggingface.cn".to_string()]),
-                ),
-                DomainRule::routed(
-                    "www.huggingface.co",
-                    RoutePolicy::sni(vec!["huggingface.cn|huggingface.cn".to_string()]),
-                ),
-                DomainRule::routed(
-                    "*.huggingface.co",
-                    RoutePolicy::sni(vec!["huggingface.cn|huggingface.cn".to_string()]),
-                ),
-                DomainRule::routed("*.hf.co", RoutePolicy::direct()),
-            ],
-            RoutePolicy::sni(vec!["huggingface.cn|huggingface.cn".to_string()]),
-            true,
-            "https://huggingface.co/",
-        ),
+            let mut hf = group(
+                "hf",
+                "Hugging Face",
+                vec![
+                    DomainRule::routed(
+                        "huggingface.co",
+                        RoutePolicy::sni(vec!["huggingface.cn.".to_string()]),
+                    ),
+                    DomainRule::routed(
+                        "www.huggingface.co",
+                        RoutePolicy::sni(vec!["huggingface.cn.".to_string()]),
+                    ),
+                    DomainRule::routed(
+                        "*.huggingface.co",
+                        RoutePolicy::sni(vec!["huggingface.cn.".to_string()]),
+                    ),
+                    DomainRule::routed("*.hf.co", RoutePolicy::direct()),
+                ],
+                RoutePolicy::sni(vec!["huggingface.cn.".to_string()]),
+                true,
+                "https://huggingface.co/",
+            );
+            hf.verify = VerifyMode::Sni;
+            hf
+        },
         group(
             "x-com",
             "X-beta",
@@ -1477,24 +1481,12 @@ fn validate_route(route: &RoutePolicy, label: &str) -> Result<()> {
             }
             for host in sni {
                 if !host.trim().is_empty() {
-                    // [fork] `fake|verify` entries declare the handshake name and
-                    // the name the certificate is checked against; both have to
-                    // be hosts, but only the first one goes on the wire.
-                    let (handshake, verify) = split_sni_entry(host);
-                    normalize_hostname(handshake).with_context(|| {
+                    normalize_hostname(host).with_context(|| {
                         format!(
                             "{label} attempt {} has an invalid SNI host `{host}`",
                             index + 1
                         )
                     })?;
-                    if let Some(verify) = verify {
-                        normalize_hostname(verify).with_context(|| {
-                            format!(
-                                "{label} attempt {} has an invalid SNI verify host `{host}`",
-                                index + 1
-                            )
-                        })?;
-                    }
                 }
             }
         }
@@ -1564,18 +1556,6 @@ struct Inner {
 
 /// One entry of a fake-SNI candidate list, normalized the way the dialer wants
 /// it: trimmed, lowercase, and `None` for "send no SNI".
-/// [fork] A fake-SNI entry may declare the name to validate after a `|`:
-/// `huggingface.cn|huggingface.cn`. The handshake carries the first part and the
-/// certificate is checked against the second, which lets a CloudFront alias the
-/// filter does not reset stand in for a domain whose own name is blocked.
-/// Validation and the TLS layer share this one definition.
-pub(crate) fn split_sni_entry(value: &str) -> (&str, Option<&str>) {
-    match value.split_once('|') {
-        Some((fake, verify)) if !fake.is_empty() && !verify.is_empty() => (fake, Some(verify)),
-        _ => (value, None),
-    }
-}
-
 pub(crate) fn normalize_sni_candidate(raw: &str) -> Option<String> {
     let value = raw.trim();
     if value.is_empty() {
@@ -2135,7 +2115,7 @@ mod tests {
         assert!(hf.enabled);
         assert_eq!(
             hf.route_for("huggingface.co"),
-            &RoutePolicy::sni(vec!["huggingface.cn|huggingface.cn".to_string()])
+            &RoutePolicy::sni(vec!["huggingface.cn.".to_string()])
         );
         assert_eq!(hf.route_for("us.aws.cdn.hf.co"), &RoutePolicy::direct());
         let matcher = config.matcher().unwrap();
