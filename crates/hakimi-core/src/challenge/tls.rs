@@ -125,18 +125,25 @@ mod tests {
 
     #[test]
     fn ech_config_list_is_accepted_on_the_ssl() {
-        // 结构合法但内容随机的 ECHConfigList：BoringSSL 只做长度与版本校验，
-        // 接受说明「connector → into_ssl → set_ech_config_list」这条链是通的。
-        let mut list = vec![0xfe, 0x0d, 0x00, 0x20];
-        list.extend(std::iter::repeat_n(0u8, 32));
-        let mut framed = Vec::with_capacity(list.len() + 4);
-        framed.extend_from_slice(&[0x00, 0x00]);
-        framed.extend_from_slice(&(list.len() as u16).to_be_bytes());
-        framed.extend_from_slice(&list);
+        // 真实的 Cloudflare ECHConfigList（public_name = cloudflare-ech.com），
+        // 直接从 https://config.steam302.xyz 那条链路实测拿到，71 字节。
+        // 用它而不是随手拼的垃圾字节：BoringSSL 会校验版本、KEM 与套件组合，
+        // 随手拼的必然被拒，测了等于没测。
+        const ECH_CONFIG_LIST: &[u8] = &[
+            0x00, 0x45, 0xfe, 0x0d, 0x00, 0x41, 0x33, 0x00, 0x20, 0x00, 0x20, 0x10, 0xd3, 0x89,
+            0x10, 0x17, 0xc4, 0xad, 0xff, 0x67, 0xe5, 0xf0, 0xf7, 0xd1, 0x10, 0x96, 0xef, 0xfb,
+            0x69, 0x04, 0xa5, 0x22, 0xba, 0xc2, 0xdb, 0x1c, 0x70, 0xaf, 0x1e, 0xc5, 0x3c, 0xb0,
+            0x72, 0x00, 0x04, 0x00, 0x01, 0x00, 0x01, 0x00, 0x12, 0x63, 0x6c, 0x6f, 0x75, 0x64,
+            0x66, 0x6c, 0x61, 0x72, 0x65, 0x2d, 0x65, 0x63, 0x68, 0x2e, 0x63, 0x6f, 0x6d, 0x00,
+            0x00
+        ];
 
         let connector = connector(chrome(), &[b"h2"], false).expect("connector");
         let config = connector.configure().expect("configure");
         let mut ssl = config.into_ssl("example.com").expect("into_ssl");
-        assert!(ssl.set_ech_config_list(&framed).is_ok());
+        assert!(
+            ssl.set_ech_config_list(ECH_CONFIG_LIST).is_ok(),
+            "BoringSSL 应该接受真实的 ECHConfigList"
+        );
     }
 }
