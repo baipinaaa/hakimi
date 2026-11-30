@@ -1109,6 +1109,7 @@ dependencies = [
  "bytes",
  "chrono",
  "dirs",
+ "foreign-types",
  "futures-util",
  "hex",
  "http",
