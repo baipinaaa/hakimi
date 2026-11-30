@@ -55,6 +55,10 @@ boring = { git = "https://github.com/cloudflare/boring", tag = "v5.6.1" }
 foreign-types = "0.5"
 tokio-boring = { git = "https://github.com/cloudflare/boring", tag = "v5.6.1" }
 http2 = { git = "https://github.com/0x676e67/http2", branch = "master" }
+# 证书压缩（RFC 8879）只用解压方向：Chrome 的扩展表里有 compress_certificate(27)，
+# 而 BoringSSL 只在「能解压」时才发这个扩展。纯 Rust、lock 里已有（flate2 的传递依赖），
+# 不引入新包。
+miniz_oxide = "0.8"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"

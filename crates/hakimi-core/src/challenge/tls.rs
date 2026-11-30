@@ -5,7 +5,10 @@
 //! 恰好同时看这几点，所以挑战站点单独走这条路径，普通站点继续用 rustls。
 
 use anyhow::{anyhow, Result};
-use boring::ssl::{Ssl, SslConnector, SslConnectorBuilder, SslMethod, SslVerifyMode, SslVersion};
+use boring::ssl::{
+    CertificateCompressionAlgorithm, CertificateCompressor, Ssl, SslConnector, SslConnectorBuilder,
+    SslMethod, SslVerifyMode, SslVersion,
+};
 use foreign_types::ForeignType;
 use tokio::net::TcpStream;
 use tokio_boring::SslStream;
@@ -93,6 +96,26 @@ fn alpn_wire(protos: &[&[u8]]) -> Vec<u8> {
     out
 }
 
+/// 只实现解压方向的 zlib 证书压缩（RFC 8879）。
+///
+/// 客户端只可能收到服务器压缩后的证书，所以压缩方向没有意义；而 BoringSSL 在
+/// `cert_compression_add_clienthello` 里会跳过 `decompress == nullptr` 的算法，
+/// 声明发扩展就必须真能解压，否则服务器一发压缩证书握手就碎。
+struct ZlibCertDecompressor;
+
+impl CertificateCompressor for ZlibCertDecompressor {
+    const ALGORITHM: CertificateCompressionAlgorithm = CertificateCompressionAlgorithm::ZLIB;
+    const CAN_COMPRESS: bool = false;
+    const CAN_DECOMPRESS: bool = true;
+
+    fn decompress<W: std::io::Write>(&self, input: &[u8], output: &mut W) -> std::io::Result<()> {
+        let plain = miniz_oxide::inflate::decompress_to_vec_zlib(input).map_err(|error| {
+            std::io::Error::other(format!("证书 zlib 解压失败: {error:?}"))
+        })?;
+        output.write_all(&plain)
+    }
+}
+
 /// 构造一个带指纹的 `SslConnector`。
 ///
 /// ECHConfigList 不在这里设：BoringSSL 的 `set_ech_config_list` 是 per-SSL 的，
@@ -110,6 +133,12 @@ pub fn connector(profile: TlsProfile, alpn: &[&[u8]], verify: bool) -> Result<Ss
     // Chrome 157 的 ClientHello 里这两个扩展都在（18 = sct，5 = status_request）。
     builder.enable_signed_cert_timestamps();
     builder.enable_ocsp_stapling();
+    // Chrome 还发 compress_certificate(27)。JA4 的扩展计数把这一项算进去：
+    // 15 个套件 + 17 个扩展 = `t13d1516h2`（GREASE 已被过滤），少这一项就成了
+    // `t13d1515h2`，一眼就能和真 Chrome 区分开。
+    builder
+        .add_certificate_compression_algorithm(ZlibCertDecompressor)
+        .map_err(|error| anyhow!("注册证书压缩算法失败: {error}"))?;
     // 组名在不同 BoringSSL 版本间变过（X25519MLKEM768 / X25519Kyber768Draft00），
     // 认不出来就退回纯经典组，别让整条链路因为一个名字直接失败。
     if let Err(error) = builder.set_curves_list(profile.curves) {
