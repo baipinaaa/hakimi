@@ -15,10 +15,15 @@ use tokio_boring::SslStream;
 // 独有的扩展，也是"声称 Chrome 却不发 ALPS"最容易被 bot 判定抓住的地方。
 #[cfg(not(target_os = "android"))]
 extern "C" {
-    fn SSL_CTX_set_alps_use_new_codepoint(
-        ctx: *mut std::ffi::c_void,
-        enable: std::os::raw::c_int,
-    );
+    // BoringSSL 的 ALPS 入口是 per-SSL 的 `SSL_add_application_settings`，
+    // 不是 `SSL_CTX_set_alps_*`（后者在 v5.6.1 里根本不存在，链接会报 LNK2019）。
+    fn SSL_add_application_settings(
+        ssl: *mut std::ffi::c_void,
+        proto: *const u8,
+        proto_len: usize,
+        settings: *const u8,
+        settings_len: usize,
+    ) -> std::os::raw::c_int;
 }
 
 /// 一组可以原样复现的 TLS 指纹参数。
@@ -44,6 +49,19 @@ pub struct TlsProfile {
 /// 18 个 vs Chrome 的 15 个本身就是一个可被指纹识别的差异。
 /// GREASE 套件由 `set_grease_enabled` 负责，不写在这里。
 const CHROME_CIPHERS: &str = "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-SHA:ECDHE-RSA-AES128-SHA:AES128-GCM-SHA256:AES256-GCM-SHA384:AES128-SHA:AES256-SHA";
+
+/// Chrome 交给 ALPS 的那份 h2 SETTINGS（完整的 SETTINGS 帧，含 9 字节帧头）。
+///
+/// 头：length=0x18, type=0x04(SETTINGS), flags=0, stream=0
+/// 负载：HEADER_TABLE_SIZE=65536 / ENABLE_PUSH=0 / INITIAL_WINDOW_SIZE=6291456 /
+///       MAX_HEADER_LIST_SIZE=262144
+const CHROME_H2_SETTINGS: [u8; 33] = [
+    0x00, 0x00, 0x18, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, //
+    0x00, 0x01, 0x00, 0x01, 0x00, 0x00, //
+    0x00, 0x02, 0x00, 0x00, 0x00, 0x00, //
+    0x00, 0x04, 0x00, 0x60, 0x00, 0x00, //
+    0x00, 0x06, 0x00, 0x04, 0x00, 0x00, //
+];
 
 pub fn chrome() -> TlsProfile {
     TlsProfile {
@@ -85,10 +103,6 @@ pub fn connector(profile: TlsProfile, alpn: &[&[u8]], verify: bool) -> Result<Ss
     // Chrome 157 的 ClientHello 里这两个扩展都在（18 = sct，5 = status_request）。
     builder.enable_signed_cert_timestamps();
     builder.enable_ocsp_stapling();
-    // ALPS（application_settings, 0x44cd）。
-    unsafe {
-        SSL_CTX_set_alps_use_new_codepoint(builder.as_ptr().cast(), 1);
-    }
     // 组名在不同 BoringSSL 版本间变过（X25519MLKEM768 / X25519Kyber768Draft00），
     // 认不出来就退回纯经典组，别让整条链路因为一个名字直接失败。
     if let Err(error) = builder.set_curves_list(profile.curves) {
@@ -217,6 +231,20 @@ pub async fn connect(
     if let Some(list) = ech {
         ssl.set_ech_config_list(list)
             .map_err(|error| anyhow!("设置 ECHConfigList 失败: {error}"))?;
+    }
+
+    #[cfg(not(target_os = "android"))]
+    unsafe {
+        let added = SSL_add_application_settings(
+            ssl.as_ptr().cast(),
+            b"h2".as_ptr(),
+            2,
+            CHROME_H2_SETTINGS.as_ptr(),
+            CHROME_H2_SETTINGS.len(),
+        );
+        if added != 1 {
+            tracing::debug!("[challenge] 这个 ALPN 不支持 ALPS，跳过 application_settings 扩展");
+        }
     }
 
     tokio_boring::SslStreamBuilder::new(ssl, stream)
