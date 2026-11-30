@@ -45,7 +45,24 @@ pub async fn send(
         }
     };
 
-    let (parts, body) = req.into_parts();
+    let (mut parts, body) = req.into_parts();
+    // CONNECT 之后的请求是 origin-form（`/path`），而 h2 要从 URI 里取
+    // `:scheme` 与 `:authority`。补成绝对 URI，顺带省掉手工拼 Host 头。
+    {
+        let authority = if port == 443 {
+            host.to_string()
+        } else {
+            format!("{host}:{port}")
+        };
+        let path = parts
+            .uri
+            .path_and_query()
+            .map(|pq| pq.as_str().to_string())
+            .unwrap_or_else(|| "/".to_string());
+        parts.uri = format!("https://{authority}{path}")
+            .parse()
+            .map_err(|error| anyhow!("构造上游 URI 失败: {error}"))?;
+    }
     let body = body
         .collect()
         .await
@@ -133,7 +150,13 @@ async fn exchange(
     )
     .await?;
 
-    let (mut sender, connection) = http2::client::handshake(stream)
+    // 必须走自定义 Builder：`http2::client::handshake` 用的是默认 SETTINGS 与默认
+    // 伪头顺序，那样 h2.rs 里那两套 Chrome 参数就白定义了。
+    let mut h2_builder = http2::client::Builder::new();
+    let _ = h2_builder.settings_order(super::h2::settings_order());
+    let _ = h2_builder.headers_pseudo_order(super::h2::pseudo_order());
+    let (mut sender, connection) = h2_builder
+        .handshake(stream)
         .await
         .map_err(|error| anyhow!("HTTP/2 握手失败: {error}"))?;
     tokio::spawn(async move {
