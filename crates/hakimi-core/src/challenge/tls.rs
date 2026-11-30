@@ -19,11 +19,20 @@ pub struct TlsProfile {
     pub grease: bool,
     /// 是否让 BoringSSL 打乱扩展顺序。Chrome 默认开。
     pub permute_extensions: bool,
+    /// 密码套件，`set_cipher_list` 语法，顺序即发送顺序。
+    pub ciphers: &'static str,
     /// 支持的命名组，`set_curves_list` 语法。
     pub curves: &'static str,
 }
 
 /// Chrome 149 用的一组值。
+/// Chrome 157 抓包实测的 15 个套件（顺序即发送顺序）。
+///
+/// BoringSSL 默认会多发几个（DES/RC4 时代的遗留与 TLS1.3 的组合），
+/// 18 个 vs Chrome 的 15 个本身就是一个可被指纹识别的差异。
+/// GREASE 套件由 `set_grease_enabled` 负责，不写在这里。
+const CHROME_CIPHERS: &str = "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-SHA:ECDHE-RSA-AES128-SHA:AES128-GCM-SHA256:AES256-GCM-SHA384:AES128-SHA:AES256-SHA";
+
 pub fn chrome() -> TlsProfile {
     TlsProfile {
         grease: true,
@@ -31,6 +40,7 @@ pub fn chrome() -> TlsProfile {
         // Chrome 131 起默认启用混合密钥交换，149 的首选组就是 X25519MLKEM768。
         // 只声明 Chrome 的 UA 却不发这个组，Cloudflare 会直接挂起连接 —— 实测
         // 请求里一带上 sec-fetch-*，二十秒内一个字节都不回。
+        ciphers: CHROME_CIPHERS,
         curves: "X25519MLKEM768:X25519:P-256:P-384",
     }
 }
@@ -56,6 +66,17 @@ pub fn connector(profile: TlsProfile, alpn: &[&[u8]], verify: bool) -> Result<Ss
 
     builder.set_grease_enabled(profile.grease);
     builder.set_permute_extensions(profile.permute_extensions);
+
+    builder
+        .set_cipher_list(profile.ciphers)
+        .map_err(|error| anyhow!("设置密码套件失败: {error}"))?;
+    // Chrome 157 的 ClientHello 里这两个扩展都在（18 = sct，5 = status_request）。
+    builder.enable_signed_cert_timestamps();
+    builder.enable_ocsp_stapling();
+    // ALPS（application_settings, 0x44cd）是 Chrome 独有的扩展，内容就是本端
+    // 的 HTTP/2 SETTINGS；Cloudflare 的 bot 判定很看重"声称 Chrome 却不发 ALPS"。
+    // 用 `let _ =` 是为了同时兼容返回 () 与 Result 两种绑定形态。
+    let _ = builder.set_alps_use_new_codepoint(true);
     // 组名在不同 BoringSSL 版本间变过（X25519MLKEM768 / X25519Kyber768Draft00），
     // 认不出来就退回纯经典组，别让整条链路因为一个名字直接失败。
     if let Err(error) = builder.set_curves_list(profile.curves) {
