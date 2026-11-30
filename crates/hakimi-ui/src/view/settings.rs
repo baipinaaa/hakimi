@@ -982,7 +982,7 @@ pub fn view(s: UiSignals, tx: Sender<Action>) -> Element {
 }
 
 /// Name / summary / health-detail column shared by every place a site row shows up.
-fn site_info_col(site: &SiteData, name_fg: u32, summary_fg: u32) -> Element {
+fn site_info_col(site: &SiteData, name_fg: Color, summary_fg: Color) -> Element {
     let mut info = Element::col()
         .weight(1.0)
         .cross(Align::Start)
