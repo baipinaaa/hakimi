@@ -6,7 +6,6 @@
 
 use anyhow::{anyhow, Result};
 use boring::ssl::{Ssl, SslConnector, SslMethod, SslVerifyMode, SslVersion};
-use std::pin::Pin;
 use tokio::net::TcpStream;
 use tokio_boring::SslStream;
 
@@ -99,13 +98,10 @@ pub async fn connect(
             .map_err(|error| anyhow!("设置 ECHConfigList 失败: {error}"))?;
     }
 
-    let mut stream = SslStream::new(ssl, stream)
-        .map_err(|error| anyhow!("创建 TLS 流失败: {error}"))?;
-    Pin::new(&mut stream)
+    tokio_boring::SslStreamBuilder::new(ssl, stream)
         .connect()
         .await
-        .map_err(|error| anyhow!("BoringSSL 握手失败: {error}"))?;
-    Ok(stream)
+        .map_err(|error| anyhow!("BoringSSL 握手失败: {error}"))
 }
 
 #[cfg(test)]

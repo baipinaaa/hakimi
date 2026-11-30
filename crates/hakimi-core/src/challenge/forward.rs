@@ -150,7 +150,6 @@ async fn exchange(
     if !body.is_empty() {
         request_body
             .send_data(body.clone(), true)
-            .await
             .map_err(|error| anyhow!("写入 HTTP/2 请求体失败: {error}"))?;
     }
     let response = response_future
@@ -159,11 +158,9 @@ async fn exchange(
 
     let (head, mut incoming) = response.into_parts();
     let mut collected = Vec::new();
-    while let Some(frame) = incoming.frame().await {
-        let frame = frame.map_err(|error| anyhow!("读取 HTTP/2 响应体失败: {error}"))?;
-        if let Some(data) = frame.data_ref() {
-            collected.extend_from_slice(data);
-        }
+    while let Some(chunk) = incoming.data().await {
+        let chunk = chunk.map_err(|error| anyhow!("读取 HTTP/2 响应体失败: {error}"))?;
+        collected.extend_from_slice(&chunk);
     }
 
     let mut builder = Response::builder().status(head.status);
