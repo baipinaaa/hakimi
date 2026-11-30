@@ -183,6 +183,8 @@ pub(crate) struct UiSignals {
     pub stat_mirror_tone: Signal<i32>,
     // -- sites / network rows --
     pub sites: Signal<Vec<SiteData>>,
+    /// Rendered only in the site management section.
+    pub sites_hidden: Signal<Vec<SiteData>>,
     pub doh_rows: Signal<Vec<NetEntry>>,
     pub mirror_rows: Signal<Vec<NetEntry>>,
     pub doh_open: Signal<bool>,
@@ -238,10 +240,18 @@ pub(crate) struct UiSignals {
     pub editor_homepage: Signal<String>,
     pub editor_default_preset: Signal<i32>,
     pub editor_default_custom: Signal<String>,
+    pub editor_default_sni: Signal<String>,
+    pub editor_verify: Signal<usize>,
+    pub editor_off_armed: Signal<bool>,
     pub editor_is_new: Signal<bool>,
     pub editor_deletable: Signal<bool>,
+    /// A shipped site opens the editor read-only.
+    pub editor_read_only: Signal<bool>,
     pub editor_error: Signal<String>,
     pub editor_rows: Signal<Vec<EditorRowState>>,
+    /// Session-scoped.
+    pub sites_hidden_shown: Signal<bool>,
+    pub sites_hidden_count: Signal<i32>,
 }
 
 impl Default for UiSignals {
@@ -283,6 +293,7 @@ impl Default for UiSignals {
             stat_mirror: signal(String::new()),
             stat_mirror_tone: signal(0),
             sites: signal(Vec::new()),
+            sites_hidden: signal(Vec::new()),
             doh_rows: signal(Vec::new()),
             mirror_rows: signal(Vec::new()),
             doh_open: signal(false),
@@ -326,10 +337,16 @@ impl Default for UiSignals {
             editor_homepage: signal(String::new()),
             editor_default_preset: signal(0),
             editor_default_custom: signal(String::new()),
+            editor_default_sni: signal(String::new()),
+            editor_verify: signal(0),
+            editor_off_armed: signal(false),
             editor_is_new: signal(true),
             editor_deletable: signal(false),
+            editor_read_only: signal(false),
             editor_error: signal(String::new()),
             editor_rows: signal(Vec::new()),
+            sites_hidden_shown: signal(false),
+            sites_hidden_count: signal(0),
         }
     }
 }
@@ -367,6 +384,9 @@ pub(crate) enum Action {
     ToggleOpen(String),
     ProbeSelected,
     ReapplyProxy,
+    HideSite(String),
+    UnhideSite(String),
+    ToggleShowHidden,
     // settings
     SaveString(String, String),
     SaveBool(String, bool),
@@ -400,6 +420,7 @@ pub(crate) enum Action {
 /// keeps half-typed fields (their signals are only written when changed).
 pub(crate) struct UiSnapshot {
     pub sites: Vec<SiteData>,
+    pub sites_hidden: Vec<SiteData>,
     pub subtitle: String,
     pub sites_summary: String,
     pub running: bool,

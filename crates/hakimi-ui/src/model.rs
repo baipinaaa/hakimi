@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{bail, Context, Result};
-use hakimi_core::config::{EchSource, RouteAttempt, RoutePolicy};
+use hakimi_core::config::{EchSource, RouteAttempt, RoutePolicy, VerifyMode};
 use hakimi_core::domain::{host_from_url, normalize_hostname, DomainPattern};
 use hakimi_core::mirror::MirrorStatus;
 use hakimi_core::resolver::EffectiveEndpoint;
@@ -46,6 +46,8 @@ pub(crate) struct SiteData {
     /// site as failed).
     pub(crate) detail: String,
     pub(crate) enabled: bool,
+    pub(crate) hidden: bool,
+    pub(crate) shipped: bool,
     pub(crate) open: bool,
     pub(crate) first: bool,
     pub(crate) url: String,
@@ -127,10 +129,29 @@ pub(crate) fn route_preset_index(route: &RoutePolicy) -> i32 {
         1
     } else if route == &RoutePolicy::ech_shared() {
         2
-    } else if route == &RoutePolicy::sni(Vec::new()) {
+    } else if matches!(
+        route.attempts.as_slice(),
+        [RouteAttempt::Sni { .. }] | [RouteAttempt::Sni { .. }, RouteAttempt::Direct]
+    ) {
         3
     } else {
         4
+    }
+}
+
+pub(crate) fn verify_preset_index(mode: VerifyMode) -> i32 {
+    match mode {
+        VerifyMode::Real => 0,
+        VerifyMode::Sni => 1,
+        VerifyMode::Off => 2,
+    }
+}
+
+pub(crate) fn verify_from_preset(index: i32) -> VerifyMode {
+    match index {
+        1 => VerifyMode::Sni,
+        2 => VerifyMode::Off,
+        _ => VerifyMode::Real,
     }
 }
 
@@ -254,16 +275,9 @@ pub(crate) fn normalize_domain_host(raw: &str) -> Result<String> {
     Ok(host)
 }
 
-/// Built-in group ids. Anything else was added by the user and may be removed
-/// from the UI.
-pub(crate) fn builtin_group_ids() -> &'static HashSet<String> {
-    static IDS: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
-    IDS.get_or_init(|| {
-        hakimi_core::config::default_groups()
-            .into_iter()
-            .map(|group| group.id)
-            .collect()
-    })
+/// A shipped group cannot be edited or removed.
+pub(crate) fn is_shipped(site: &SiteData) -> bool {
+    site.shipped
 }
 
 /// Muted brand-ish tiles for groups without a real favicon.
@@ -518,6 +532,11 @@ pub(crate) fn build_sites(
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let hidden = group
+                .get("hidden")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let shipped = hakimi_core::config::is_builtin_group(&id);
             if enabled {
                 selected += 1;
             }
@@ -641,6 +660,8 @@ pub(crate) fn build_sites(
                 summary_hex,
                 detail: health::detail(group),
                 enabled,
+                hidden,
+                shipped,
                 open: expanded.contains(&id_key),
                 first: false,
                 url: homepage,
@@ -759,8 +780,10 @@ impl SweepState {
 /// Bundled site logos, matched against a group id. Exact ids and `<key>-…`
 /// slugs count; a bare `contains` would hand the E-Hentai logo to any domain
 /// that happens to have "eh" in the middle of its slug.
-pub(crate) const SITE_ICONS: [&str; 14] = [
+pub(crate) const SITE_ICONS: [&str; 16] = [
     "google",
+    "gmail",
+    "chrome-web-store",
     "pixiv",
     "hitomi",
     "poipiku",

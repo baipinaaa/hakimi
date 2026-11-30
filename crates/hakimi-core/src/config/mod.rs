@@ -483,7 +483,7 @@ impl RoutePolicy {
         Self::new(vec![
             RouteAttempt::Direct,
             RouteAttempt::Ech {
-                ech: EchSource::Own,
+                ech: EchSource::Shared,
             },
             RouteAttempt::Sni { sni: Vec::new() },
         ])
@@ -523,8 +523,17 @@ impl Default for RoutePolicy {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum VerifyMode {
+    #[default]
+    Real,
+    Sni,
+    Off,
+}
+
 /// A domain pattern plus an optional override of the site's default route.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DomainRule {
     pub pattern: String,
@@ -564,6 +573,12 @@ pub struct GroupConfig {
     /// Route used by domain rules without an explicit route.
     #[serde(default = "RoutePolicy::auto")]
     pub default_route: RoutePolicy,
+    /// Certificate verification for every domain of this group.
+    #[serde(default)]
+    pub verify: VerifyMode,
+    /// Implies `enabled: false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 impl Default for GroupConfig {
@@ -575,6 +590,8 @@ impl Default for GroupConfig {
             enabled: true,
             homepage: None,
             default_route: RoutePolicy::auto(),
+            verify: VerifyMode::Real,
+            hidden: false,
         }
     }
 }
@@ -738,13 +755,15 @@ pub fn default_groups() -> Vec<GroupConfig> {
             enabled,
             homepage: Some(homepage.to_string()),
             default_route,
+            verify: VerifyMode::Real,
+            hidden: false,
         }
     }
 
     let plain = |pattern: &str| DomainRule::new(pattern);
     let ech = |pattern: &str| DomainRule::routed(pattern, RoutePolicy::ech_shared());
 
-    vec![
+    let mut groups = vec![
         group(
             "github",
             "GitHub",
@@ -1040,7 +1059,12 @@ pub fn default_groups() -> Vec<GroupConfig> {
                     "www.google.com.hk",
                     RoutePolicy::sni(vec!["www.google.com.hk.".to_string()]),
                 ),
-                // [fork] 字体与 API 是 Google 系页面能起来的前提，单独放行。
+                // Root-dot SNI is the only path with a real certificate.
+                DomainRule::routed(
+                    "accounts.google.com",
+                    RoutePolicy::sni(vec!["accounts.google.com.".to_string()]),
+                ),
+                // [fork] 字体与 API 是 Google 系页面能起来的前提，仍需代理。
                 plain("fonts.googleapis.com"),
                 plain("fonts.gstatic.com"),
                 plain("*.gstatic.com"),
@@ -1053,7 +1077,70 @@ pub fn default_groups() -> Vec<GroupConfig> {
             true,
             "https://www.google.com.hk/",
         ),
-    ]
+        group(
+            "gmail",
+            "Gmail",
+            vec![
+                DomainRule::routed(
+                    "mail.google.com",
+                    RoutePolicy::sni(vec!["mail.google.com.".to_string()]),
+                ),
+                DomainRule::routed("*.gstatic.com", RoutePolicy::sni(vec!["g.cn".to_string()])),
+                DomainRule::routed(
+                    "*.googleusercontent.com",
+                    RoutePolicy::sni(vec!["g.cn".to_string()]),
+                ),
+                DomainRule::routed(
+                    "workspace.google.com",
+                    RoutePolicy::sni(vec!["g.cn".to_string()]),
+                ),
+                DomainRule::routed(
+                    "contacts.google.com",
+                    RoutePolicy::sni(vec!["g.cn".to_string()]),
+                ),
+                DomainRule::routed(
+                    "calendar.google.com",
+                    RoutePolicy::sni(vec!["g.cn".to_string()]),
+                ),
+            ],
+            RoutePolicy::sni(vec!["g.cn".to_string()]),
+            true,
+            "https://mail.google.com/",
+        ),
+        group(
+            "chrome-web-store",
+            "Chrome Web Store",
+            vec![
+                DomainRule::routed(
+                    "chromewebstore.google.com",
+                    RoutePolicy::sni(vec!["g.cn".to_string()]),
+                ),
+                DomainRule::routed(
+                    "chrome.google.com",
+                    RoutePolicy::sni(vec!["g.cn".to_string()]),
+                ),
+                // Extension downloads; the install button needs it.
+                DomainRule::routed(
+                    "clients2.google.com",
+                    RoutePolicy::sni(vec!["g.cn".to_string()]),
+                ),
+                DomainRule::routed(
+                    "clients6.google.com",
+                    RoutePolicy::sni(vec!["g.cn".to_string()]),
+                ),
+            ],
+            RoutePolicy::sni(vec!["g.cn".to_string()]),
+            true,
+            "https://chromewebstore.google.com/",
+        ),
+    ];
+    // Fake SNI, so verification follows the SNI.
+    for id in ["gmail", "chrome-web-store"] {
+        if let Some(group) = groups.iter_mut().find(|group| group.id == id) {
+            group.verify = VerifyMode::Sni;
+        }
+    }
+    groups
 }
 
 impl AppConfig {
@@ -1532,42 +1619,37 @@ pub fn global_sni_allowed(domain: &str, sni: Option<&str>, configured: &[String]
         .any(|candidate| candidate == normalized)
 }
 
-/// Whether `id` is one of the built-in groups.
-///
-/// [`merge_missing_builtin_groups`] re-adds every built-in id on load, so a
-/// removal that "succeeded" would quietly undo itself at the next start.
+/// A shipped group is re-added on load, so a removal would undo itself.
 pub fn is_builtin_group(id: &str) -> bool {
     default_groups().iter().any(|group| group.id == id)
 }
 
-/// `groups` is persisted as one whole array, so builtin sites added in a new
-/// version never reach an existing install — clearing the data was the only
-/// way to see them. Append the builtin groups that are missing here.
-///
-/// Only missing ids are appended: a group the user edited, disabled, or
-/// re-added by hand is kept as-is. Builtin groups cannot be removed in the
-/// UI, so no tombstones are needed.
+/// A shipped group's definition belongs to the build, so it is replaced
+/// wholesale; only `enabled` and `hidden` carry over.
 fn merge_missing_builtin_groups(config: &mut AppConfig) {
-    let present: std::collections::HashSet<String> =
-        config.groups.iter().map(|group| group.id.clone()).collect();
-    for group in default_groups() {
-        if !present.contains(group.id.as_str()) {
-            config.groups.push(group);
+    for mut shipped in default_groups() {
+        match config
+            .groups
+            .iter_mut()
+            .find(|group| group.id == shipped.id)
+        {
+            None => config.groups.push(shipped),
+            Some(group) => {
+                shipped.hidden = group.hidden;
+                shipped.enabled = group.enabled && !group.hidden;
+                *group = shipped;
+            }
         }
     }
 }
 
-/// The persisted file keeps only values the user changed.
-/// `advanced` fields equal to the current defaults are left out so new
-/// defaults reach existing installs. Builtin groups follow the same rule:
-/// one that still matches its default is not persisted (the load path
-/// appends missing builtins), while a group the user edited, disabled or
-/// created is kept verbatim.
+/// The persisted file keeps only values the user changed, so new defaults
+/// reach existing installs.
 fn sanitized_persisted_value(config: &AppConfig) -> serde_json::Value {
     let mut value = serde_json::to_value(config).unwrap_or(serde_json::Value::Null);
     let defaults =
         serde_json::to_value(AdvancedConfig::default()).unwrap_or(serde_json::Value::Null);
-    let default_groups: std::collections::HashMap<String, serde_json::Value> =
+    let shipped: std::collections::HashMap<String, serde_json::Value> =
         serde_json::to_value(default_groups())
             .ok()
             .and_then(|value| value.as_array().cloned())
@@ -1588,12 +1670,8 @@ fn sanitized_persisted_value(config: &AppConfig) -> serde_json::Value {
         {
             groups.retain(|group| {
                 let id = group.get("id").and_then(|value| value.as_str());
-                match id.and_then(|id| default_groups.get(id)) {
-                    // A builtin group that still matches its default is a
-                    // default value: keep it out of the file so future
-                    // defaults propagate.
-                    Some(builtin) => builtin != group,
-                    // A user-created group: always persisted.
+                match id.and_then(|id| shipped.get(id)) {
+                    Some(default) => default != group,
                     None => true,
                 }
             });
@@ -1665,14 +1743,18 @@ impl ConfigManager {
         merge_missing_builtin_groups(&mut config);
         config.canonicalize();
         config.validate()?;
-        if !applied.is_empty() {
-            // Persist the migrated shape so the next load starts clean. A
-            // failure only costs one repeated (idempotent) pass at startup.
-            if let Err(error) = atomic_write_json(&path, &sanitized_persisted_value(&config)) {
+        // Compare raw JSON: the deserialized config differs on every start
+        // because `serde(default)` fills in what the file left out.
+        let persisted = sanitized_persisted_value(&config);
+        let on_disk = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+        if on_disk.as_ref() != Some(&persisted) || !applied.is_empty() {
+            if let Err(error) = atomic_write_json(&path, &persisted) {
                 tracing::warn!(
                     error = %error,
                     path = %path.display(),
-                    "migrated config could not be written back"
+                    "config could not be written back after load"
                 );
             }
         }
@@ -1789,6 +1871,20 @@ impl ConfigManager {
         })
     }
 
+    /// Hiding implies disabling; unhiding leaves the site disabled.
+    pub fn set_group_hidden(&self, id: &str, hidden: bool) -> Result<AppConfig> {
+        self.mutate(|config| {
+            let group = config
+                .group_mut(id)
+                .with_context(|| format!("unknown group `{id}`"))?;
+            group.hidden = hidden;
+            if hidden {
+                group.enabled = false;
+            }
+            Ok(())
+        })
+    }
+
     pub fn set_group_default_route(&self, id: &str, route: RoutePolicy) -> Result<AppConfig> {
         self.mutate(|config| {
             let group = config
@@ -1801,19 +1897,16 @@ impl ConfigManager {
 
     pub fn upsert_group(&self, group: GroupConfig) -> Result<AppConfig> {
         self.mutate(|config| {
-            if let Some(existing) = config.group_mut(&group.id) {
-                *existing = group;
-            } else {
-                config.groups.push(group);
+            match config.group_mut(&group.id) {
+                Some(existing) => *existing = group,
+                None => config.groups.push(group),
             }
             Ok(())
         })
     }
 
     pub fn remove_group(&self, id: &str) -> Result<AppConfig> {
-        // Refusing is the only outcome that survives the next load: the built-in
-        // merge re-adds this id, so reporting success would mean the group
-        // silently comes back after a restart.
+        // The load merge re-adds this id, so success would undo itself.
         if is_builtin_group(id) {
             bail!("builtin group `{id}` cannot be removed; disable it instead");
         }
@@ -1901,14 +1994,13 @@ mod tests {
         // linear scan would have found the first.
         config.groups.push(GroupConfig {
             id: "pixiv".into(),
-            ..GroupConfig {
-                id: "pixiv".into(),
-                name: "duplicate".into(),
-                domains: Vec::new(),
-                enabled: true,
-                homepage: None,
-                default_route: RoutePolicy::direct(),
-            }
+            name: "duplicate".into(),
+            domains: Vec::new(),
+            enabled: true,
+            homepage: None,
+            default_route: RoutePolicy::direct(),
+            verify: VerifyMode::Real,
+            hidden: false,
         });
         config.canonicalize();
         assert_eq!(config.group_index_of("pixiv").unwrap(), first);
@@ -1944,6 +2036,8 @@ mod tests {
                 enabled: true,
                 homepage: None,
                 default_route: RoutePolicy::direct(),
+                verify: VerifyMode::Real,
+                hidden: false,
             });
         }
         wide.canonicalize();
@@ -1960,7 +2054,7 @@ mod tests {
     fn defaults_validate_and_match_document() {
         let config = AppConfig::default();
         config.validate().unwrap();
-        assert_eq!(config.groups.len(), 19);
+        assert_eq!(config.groups.len(), 21);
         let x = config.group("x-com").unwrap();
         assert!(x.enabled);
         assert!(x.domains.iter().any(|rule| rule.pattern == "*.twimg.com"));
@@ -2071,6 +2165,8 @@ mod tests {
             enabled: true,
             homepage: None,
             default_route: default_route.clone(),
+            verify: VerifyMode::Real,
+            hidden: false,
         };
         let config = AppConfig {
             groups: vec![group.clone()],
@@ -2128,6 +2224,8 @@ mod tests {
                 enabled: true,
                 homepage: None,
                 default_route: default_route.clone(),
+                verify: VerifyMode::Real,
+                hidden: false,
             }],
             ..AppConfig::default()
         };
@@ -2200,6 +2298,8 @@ mod tests {
                 enabled: true,
                 homepage: None,
                 default_route: RoutePolicy::direct(),
+                verify: VerifyMode::Real,
+                hidden: false,
             }],
             ..AppConfig::default()
         };
@@ -2476,22 +2576,22 @@ mod tests {
             "new builtin sites must reach existing installs without clearing data"
         );
         assert!(snapshot.group("pixiv").is_some());
-        // The user's own github entry stays as written.
-        assert!(snapshot
-            .group("github")
-            .unwrap()
+        let github = snapshot.group("github").unwrap();
+        assert!(github
             .domains
             .iter()
-            .all(|rule| rule.pattern == "github.com"));
+            .any(|rule| rule.pattern == "github.com"));
+        assert!(github
+            .domains
+            .iter()
+            .any(|rule| rule.pattern == "api.github.com"));
     }
 
     #[test]
-    fn user_modified_builtin_groups_survive_the_merge() {
+    fn builtin_groups_are_replaced_by_the_shipped_definition() {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::new(dir.path());
         std::fs::create_dir_all(dir.path()).unwrap();
-        // The user disabled hf and added a domain: the merge must not
-        // overwrite it.
         std::fs::write(
             paths.config_file(),
             br#"{"groups":[
@@ -2504,15 +2604,25 @@ mod tests {
         let manager = ConfigManager::load_or_create(&paths).unwrap();
         let snapshot = manager.snapshot();
         let hf = snapshot.group("hf").unwrap();
-        assert!(!hf.enabled);
+        assert!(!hf.enabled, "the user's switch must survive the upgrade");
+        assert!(
+            !hf.domains
+                .iter()
+                .any(|rule| rule.pattern == "extra.example"),
+            "a builtin's domain list comes from the shipped definition"
+        );
         assert!(hf
             .domains
             .iter()
-            .any(|rule| rule.pattern == "extra.example"));
-        assert!(
-            hf.domains.len() == 2,
-            "user domains must not be re-defaulted"
-        );
+            .any(|rule| rule.pattern == "huggingface.co"));
+        let shipped = default_groups()
+            .into_iter()
+            .find(|group| group.id == "hf")
+            .unwrap();
+        assert_eq!(hf.domains, shipped.domains);
+        assert_eq!(hf.name, shipped.name);
+        assert_eq!(hf.default_route, shipped.default_route);
+        assert_eq!(hf.verify, shipped.verify);
     }
 
     #[test]
@@ -2544,6 +2654,255 @@ mod tests {
             "default-identical groups stay out of the file so future defaults propagate"
         );
         assert!(ids.contains(&"hf"), "user-modified groups are persisted");
+    }
+
+    #[test]
+    fn hidden_builtin_group_is_persisted_and_survives_a_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        std::fs::create_dir_all(dir.path()).unwrap();
+
+        let manager = ConfigManager::load_or_create(&paths).unwrap();
+        manager.set_group_hidden("hf", true).unwrap();
+        let snapshot = manager.snapshot();
+        let hf = snapshot.group("hf").unwrap();
+        assert!(hf.hidden);
+        assert!(!hf.enabled, "hiding implies disabling");
+
+        let reloaded = ConfigManager::load_or_create(&paths).unwrap();
+        let snapshot = reloaded.snapshot();
+        let hf = snapshot.group("hf").unwrap();
+        assert!(
+            hf.hidden,
+            "the builtin merge must not resurrect a hidden group"
+        );
+        assert!(!hf.enabled);
+    }
+
+    #[test]
+    fn unhidden_builtin_group_stays_persisted_as_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        std::fs::create_dir_all(dir.path()).unwrap();
+
+        let manager = ConfigManager::load_or_create(&paths).unwrap();
+        manager.set_group_hidden("hf", true).unwrap();
+        manager.set_group_hidden("hf", false).unwrap();
+        let snapshot = manager.snapshot();
+        let hf = snapshot.group("hf").unwrap();
+        assert!(!hf.hidden);
+        assert!(!hf.enabled);
+
+        let value = sanitized_persisted_value(&snapshot);
+        let groups = value.get("groups").and_then(|v| v.as_array()).unwrap();
+        let ids: Vec<&str> = groups
+            .iter()
+            .filter_map(|group| group.get("id").and_then(|v| v.as_str()))
+            .collect();
+        assert!(ids.contains(&"hf"), "the user-disabled state is persisted");
+
+        manager.set_group_enabled("hf", true).unwrap();
+        let value = sanitized_persisted_value(&manager.snapshot());
+        let groups = value.get("groups").and_then(|v| v.as_array()).unwrap();
+        let ids: Vec<&str> = groups
+            .iter()
+            .filter_map(|group| group.get("id").and_then(|v| v.as_str()))
+            .collect();
+        assert!(!ids.contains(&"hf"));
+    }
+
+    #[test]
+    fn unhiding_keeps_the_group_disabled() {
+        let mut config = AppConfig::default();
+        if let Some(hf) = config.groups.iter_mut().find(|group| group.id == "hf") {
+            hf.enabled = true;
+        }
+        let paths = Paths::new(tempfile::tempdir().unwrap().path());
+        std::fs::create_dir_all(paths.config_file().parent().unwrap()).unwrap();
+        std::fs::write(paths.config_file(), serde_json::to_vec(&config).unwrap()).unwrap();
+
+        let manager = ConfigManager::load_or_create(&paths).unwrap();
+        manager.set_group_hidden("hf", true).unwrap();
+        manager.set_group_hidden("hf", false).unwrap();
+        let snapshot = manager.snapshot();
+        let hf = snapshot.group("hf").unwrap();
+        assert!(!hf.hidden);
+        assert!(
+            !hf.enabled,
+            "unhiding must not silently re-enable a proxied site"
+        );
+    }
+
+    #[test]
+    fn old_config_without_hidden_field_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        std::fs::create_dir_all(dir.path()).unwrap();
+        std::fs::write(
+            paths.config_file(),
+            br#"{"groups":[{"id":"github","name":"GitHub","enabled":true,"domains":[{"pattern":"github.com"}]}]}"#,
+        )
+        .unwrap();
+
+        let manager = ConfigManager::load_or_create(&paths).unwrap();
+        assert!(manager.snapshot().group("github").is_some());
+        assert!(!manager.snapshot().group("github").unwrap().hidden);
+    }
+
+    #[test]
+    fn set_group_hidden_rejects_unknown_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        std::fs::create_dir_all(dir.path()).unwrap();
+        let manager = ConfigManager::load_or_create(&paths).unwrap();
+        assert!(manager.set_group_hidden("nope", true).is_err());
+    }
+
+    #[test]
+    fn a_user_group_under_a_shipped_id_is_taken_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        std::fs::create_dir_all(dir.path()).unwrap();
+        std::fs::write(
+            paths.config_file(),
+            br#"{"groups":[{"id":"gmail","name":"Mine","enabled":false,
+                "domains":[{"pattern":"mail.google.com"}]}]}"#,
+        )
+        .unwrap();
+
+        let manager = ConfigManager::load_or_create(&paths).unwrap();
+        let gmail = manager.snapshot().group("gmail").cloned().unwrap();
+        assert!(!gmail.enabled, "the user's switch is carried over");
+        assert_eq!(
+            gmail.domains,
+            default_groups()
+                .into_iter()
+                .find(|group| group.id == "gmail")
+                .unwrap()
+                .domains
+        );
+    }
+
+    #[test]
+    fn a_user_group_is_untouched_and_removable() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        std::fs::create_dir_all(dir.path()).unwrap();
+        std::fs::write(
+            paths.config_file(),
+            br#"{"groups":[{"id":"mine","name":"Mine","enabled":true,
+                "domains":[{"pattern":"mine.example"}]}]}"#,
+        )
+        .unwrap();
+
+        let manager = ConfigManager::load_or_create(&paths).unwrap();
+        let mine = manager.snapshot().group("mine").cloned().unwrap();
+        assert_eq!(mine.domains.len(), 1);
+        manager.remove_group("mine").unwrap();
+        let reloaded = ConfigManager::load_or_create(&paths).unwrap();
+        assert!(reloaded.snapshot().group("mine").is_none());
+    }
+
+    #[test]
+    fn a_user_group_is_written_to_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        let manager = ConfigManager::load_or_create(&paths).unwrap();
+        manager
+            .upsert_group(GroupConfig {
+                id: "mine".into(),
+                name: "Mine".into(),
+                domains: vec![DomainRule::new("mine.example")],
+                ..Default::default()
+            })
+            .unwrap();
+
+        let text = std::fs::read_to_string(paths.config_file()).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let ids: Vec<&str> = parsed["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|group| group.get("id").and_then(|id| id.as_str()))
+            .collect();
+        assert!(ids.contains(&"mine"), "a user group must be persisted");
+    }
+
+    #[test]
+    fn only_a_changed_shipped_group_reaches_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        let manager = ConfigManager::load_or_create(&paths).unwrap();
+        manager.set_group_enabled("hf", false).unwrap();
+
+        let text = std::fs::read_to_string(paths.config_file()).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let ids: Vec<&str> = parsed["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|group| group.get("id").and_then(|id| id.as_str()))
+            .collect();
+        assert!(ids.contains(&"hf"), "the user's switch must be persisted");
+        assert!(
+            !ids.contains(&"github"),
+            "an untouched shipped group stays out of the file"
+        );
+    }
+
+    #[test]
+    fn an_upgrade_writes_the_merged_definition_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        std::fs::create_dir_all(dir.path()).unwrap();
+        std::fs::write(
+            paths.config_file(),
+            br#"{"groups":[{"id":"hf","name":"Old Name","enabled":false,
+                "domains":[{"pattern":"stale.example"}]}]}"#,
+        )
+        .unwrap();
+
+        let manager = ConfigManager::load_or_create(&paths).unwrap();
+        assert_eq!(manager.snapshot().group("hf").unwrap().name, "Hugging Face");
+
+        let text = std::fs::read_to_string(paths.config_file()).unwrap();
+        assert!(
+            !text.contains("Old Name") && !text.contains("stale.example"),
+            "the file still carries the pre-upgrade definition: {text}"
+        );
+        assert!(
+            text.contains("\"enabled\": false") || text.contains("\"enabled\":false"),
+            "the user's switch must still be recorded"
+        );
+    }
+
+    #[test]
+    fn a_start_that_changes_nothing_leaves_the_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        std::fs::create_dir_all(dir.path()).unwrap();
+        std::fs::write(
+            paths.config_file(),
+            br#"{"groups":[{"id":"hf","name":"Hugging Face","enabled":false,
+                "domains":[{"pattern":"huggingface.co"}]}]}"#,
+        )
+        .unwrap();
+        let _first = ConfigManager::load_or_create(&paths).unwrap();
+        drop(_first);
+
+        let stamp = |path: &std::path::Path| {
+            std::fs::metadata(path)
+                .and_then(|meta| meta.modified())
+                .unwrap()
+        };
+        let before = stamp(&paths.config_file());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let _second = ConfigManager::load_or_create(&paths).unwrap();
+        assert_eq!(
+            before,
+            stamp(&paths.config_file()),
+            "a no-op start must not rewrite the config"
+        );
     }
 
     #[test]
@@ -2705,117 +3064,6 @@ mod tests {
         manager.update(manager.snapshot().as_ref().clone()).unwrap();
         let text = std::fs::read_to_string(paths.config_file()).unwrap();
         assert!(text.contains("\"http1Hosts\""));
-    }
-
-    #[test]
-    fn legacy_materialized_poipiku_route_adopts_direct_default() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = Paths::new(dir.path());
-        let mut legacy = AppConfig::default();
-        legacy.schema_version = 0;
-        legacy
-            .groups
-            .iter_mut()
-            .find(|group| group.id == "poipiku")
-            .unwrap()
-            .default_route = RoutePolicy::auto();
-        std::fs::write(paths.config_file(), serde_json::to_string(&legacy).unwrap()).unwrap();
-
-        let manager = ConfigManager::load(paths.config_file()).unwrap();
-        assert_eq!(
-            manager.snapshot().group("poipiku").unwrap().default_route,
-            RoutePolicy::direct()
-        );
-    }
-
-    #[test]
-    fn customized_poipiku_route_survives_upgrade() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = Paths::new(dir.path());
-        let mut custom = AppConfig::default();
-        custom.schema_version = 0;
-        let route = RoutePolicy::sni(vec!["www.example.com".to_string()]);
-        custom
-            .groups
-            .iter_mut()
-            .find(|group| group.id == "poipiku")
-            .unwrap()
-            .default_route = route.clone();
-        std::fs::write(paths.config_file(), serde_json::to_string(&custom).unwrap()).unwrap();
-
-        let manager = ConfigManager::load(paths.config_file()).unwrap();
-        assert_eq!(
-            manager.snapshot().group("poipiku").unwrap().default_route,
-            route
-        );
-    }
-
-    #[test]
-    fn legacy_poipiku_apex_adopts_no_sni() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = Paths::new(dir.path());
-        let mut legacy = AppConfig::default();
-        legacy.schema_version = 0;
-        // an old template: the bare-domain rule has no route of its own
-        legacy
-            .group_mut("poipiku")
-            .unwrap()
-            .domains
-            .iter_mut()
-            .find(|rule| rule.pattern == "poipiku.com")
-            .unwrap()
-            .route = None;
-        std::fs::write(paths.config_file(), serde_json::to_string(&legacy).unwrap()).unwrap();
-
-        let manager = ConfigManager::load(paths.config_file()).unwrap();
-        let snapshot = manager.snapshot();
-        assert_eq!(
-            snapshot
-                .group("poipiku")
-                .unwrap()
-                .domain("poipiku.com")
-                .unwrap()
-                .route,
-            Some(RoutePolicy::sni(vec![String::new()]))
-        );
-        assert_eq!(snapshot.schema_version, SCHEMA_VERSION);
-        // the migration result is written back
-        let parsed: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(paths.config_file()).unwrap()).unwrap();
-        assert_eq!(
-            parsed.get("schemaVersion"),
-            Some(&serde_json::json!(SCHEMA_VERSION))
-        );
-    }
-
-    #[test]
-    fn customized_poipiku_apex_route_survives_upgrade() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = Paths::new(dir.path());
-        let mut custom = AppConfig::default();
-        custom.schema_version = 0;
-        let route = RoutePolicy::sni(vec!["www.example.com".to_string()]);
-        custom
-            .group_mut("poipiku")
-            .unwrap()
-            .domains
-            .iter_mut()
-            .find(|rule| rule.pattern == "poipiku.com")
-            .unwrap()
-            .route = Some(route.clone());
-        std::fs::write(paths.config_file(), serde_json::to_string(&custom).unwrap()).unwrap();
-
-        let manager = ConfigManager::load(paths.config_file()).unwrap();
-        assert_eq!(
-            manager
-                .snapshot()
-                .group("poipiku")
-                .unwrap()
-                .domain("poipiku.com")
-                .unwrap()
-                .route,
-            Some(route)
-        );
     }
 
     #[test]

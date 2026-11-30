@@ -8,7 +8,7 @@ use tokio::net::TcpListener;
 use crate::ca::CertificateAuthority;
 use crate::cache::{CacheManager, LastGoodEntry};
 use crate::catalog::CatalogManager;
-use crate::config::{ConfigManager, DomainRule, GroupConfig, RoutePolicy};
+use crate::config::{ConfigManager, DomainRule, GroupConfig, RoutePolicy, VerifyMode};
 use crate::decision::DecisionEngine;
 use crate::paths::Paths;
 use crate::resolver::{DohResolution, EchOutcome, IpResolver, Resolver};
@@ -89,6 +89,8 @@ fn engine_for_with_resolver(
                 enabled: true,
                 homepage: None,
                 default_route: RoutePolicy::direct(),
+                verify: VerifyMode::Real,
+                hidden: false,
             });
             Ok(())
         })
@@ -147,6 +149,48 @@ fn only_safe_empty_requests_are_replayed() {
         !retry_eligible(&declared_body, false),
         "a declared body must be respected even when the body stream is empty"
     );
+
+    assert!(
+        !body_is_replayable(&streaming_body(b"payload")),
+        "a body whose frames are still in flight must not be replayed: the \
+         replay would ship an empty body"
+    );
+    assert!(
+        body_is_replayable(&streaming_body(b"")),
+        "a body that already ended is safe to replay"
+    );
+}
+
+/// A body that reports an unknown length and has not ended, like an h2 request
+/// whose DATA frames have not arrived yet.
+struct PendingBody {
+    data: Option<Bytes>,
+}
+
+impl Body for PendingBody {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        Poll::Ready(self.data.take().map(|data| Ok(Frame::data(data))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.data.is_none()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::default()
+    }
+}
+
+fn streaming_body(payload: &[u8]) -> PendingBody {
+    PendingBody {
+        data: (!payload.is_empty()).then(|| Bytes::copy_from_slice(payload)),
+    }
 }
 
 #[test]
@@ -1556,6 +1600,7 @@ async fn concurrent_cold_connections_share_one_discovery() {
         port,
         mode: TlsMode::Direct,
         sni: None,
+        verify: Default::default(),
         ech_config: None,
         tls: true,
         source: IpSource::Cache,
@@ -1687,6 +1732,7 @@ async fn concurrent_recovery_requests_share_one_race() {
         port,
         mode: TlsMode::Direct,
         sni: None,
+        verify: Default::default(),
         ech_config: None,
         tls: true,
         source: IpSource::Cache,
@@ -1845,7 +1891,6 @@ fn bench_slow_host_lookup() {
     );
 }
 
-
 /// A late response behind other traffic is queueing, not a dead route.
 #[test]
 fn a_slow_response_with_concurrent_traffic_does_not_blame_the_route() {
@@ -1857,8 +1902,14 @@ fn a_slow_response_with_concurrent_traffic_does_not_blame_the_route() {
 /// marker exists for.
 #[test]
 fn a_slow_response_alone_blames_the_route() {
-    assert!(blames_route(1), "one in flight: nothing else explains the delay");
-    assert!(blames_route(0), "no counter entry must not disable the marker");
+    assert!(
+        blames_route(1),
+        "one in flight: nothing else explains the delay"
+    );
+    assert!(
+        blames_route(0),
+        "no counter entry must not disable the marker"
+    );
 }
 
 /// The counter tracks send-to-body-end: every guard drop must return the
@@ -1866,11 +1917,19 @@ fn a_slow_response_alone_blames_the_route() {
 #[test]
 fn inflight_guards_are_balanced() {
     let counter = Arc::new(AtomicUsize::new(0));
-    let first = InflightGuard { counter: counter.clone() };
-    assert_eq!(counter.load(Ordering::Acquire), 0, "the guard does not count by itself");
+    let first = InflightGuard {
+        counter: counter.clone(),
+    };
+    assert_eq!(
+        counter.load(Ordering::Acquire),
+        0,
+        "the guard does not count by itself"
+    );
     // The pool increments before handing out the guard; simulate that here.
     counter.fetch_add(1, Ordering::AcqRel);
-    let second = InflightGuard { counter: counter.clone() };
+    let second = InflightGuard {
+        counter: counter.clone(),
+    };
     counter.fetch_add(1, Ordering::AcqRel);
     assert_eq!(counter.load(Ordering::Acquire), 2);
     drop(second);

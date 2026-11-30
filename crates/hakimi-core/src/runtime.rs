@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 use crate::ca::{CaStatus, CertificateAuthority};
 use crate::cache::CacheManager;
 use crate::catalog::{CatalogManager, RefreshReport};
-use crate::config::{AppConfig, ConfigManager, GroupConfig, ProxyMode, RoutePolicy};
+use crate::config::{AppConfig, ConfigManager, GroupConfig, ProxyMode, RoutePolicy, VerifyMode};
 use crate::decision::DecisionEngine;
 use crate::ip_tester::TlsContext;
 use crate::logging;
@@ -244,6 +244,21 @@ pub struct HakimiRuntime {
     sweep_epoch: AtomicU64,
     sweep_done: AtomicU64,
     started_at: DateTime<Utc>,
+}
+
+/// Whether any domain rule changed its certificate verification mode.
+///
+/// Only `verify` matters here: a rename or a homepage edit must not drop every
+/// warm upstream connection in the process.
+fn verify_modes_changed(current: &AppConfig, next: &AppConfig) -> bool {
+    fn modes(config: &AppConfig) -> std::collections::HashMap<&str, VerifyMode> {
+        config
+            .groups
+            .iter()
+            .map(|group| (group.id.as_str(), group.verify))
+            .collect()
+    }
+    modes(current) != modes(next)
 }
 
 impl Drop for HakimiRuntime {
@@ -1151,12 +1166,18 @@ impl HakimiRuntime {
         self.config.set_group_enabled(id, enabled)
     }
 
+    pub fn set_group_hidden(&self, id: &str, hidden: bool) -> Result<AppConfig> {
+        self.config.set_group_hidden(id, hidden)
+    }
+
     pub fn set_group_default_route(&self, id: &str, route: RoutePolicy) -> Result<AppConfig> {
         self.config.set_group_default_route(id, route)
     }
 
     pub fn upsert_group(&self, group: GroupConfig) -> Result<AppConfig> {
-        self.config.upsert_group(group)
+        let saved = self.config.upsert_group(group)?;
+        self.upstream.retire_pools();
+        Ok(saved)
     }
 
     pub fn remove_group(&self, id: &str) -> Result<AppConfig> {
@@ -1209,6 +1230,11 @@ impl HakimiRuntime {
         let mirror_source_changed =
             current.advanced.download.mirror_source != config.advanced.download.mirror_source;
         let http1_hosts_changed = current.advanced.http1_hosts != config.advanced.http1_hosts;
+        // A pooled socket carries the verification mode it was opened with.
+        // Switching a rule to `real` must not keep serving requests over a
+        // connection whose certificate was never checked, so the pools are
+        // retired like `upsert_group` does.
+        let verify_changed = verify_modes_changed(&current, &config);
         let result = self.config.update(config);
         if result.is_ok() {
             self.engine.clear_route_rejections();
@@ -1219,6 +1245,9 @@ impl HakimiRuntime {
                 // Apply an edited host list to the running pool: the list is
                 // the user's own, so an edit should not need a restart.
                 self.apply_http1_hosts();
+            }
+            if verify_changed {
+                self.upstream.retire_pools();
             }
         }
         result
@@ -1583,10 +1612,7 @@ impl HakimiRuntime {
 
     fn note_warm_failure(&self, domain: &str) {
         let mut map = self.warm_backoff.lock();
-        let consecutive = map
-            .get(domain)
-            .map_or(0, |(n, _)| *n)
-            .saturating_add(1);
+        let consecutive = map.get(domain).map_or(0, |(n, _)| *n).saturating_add(1);
         let delay = 300u64.saturating_mul(1u64 << consecutive.saturating_sub(1).min(4));
         let next = Instant::now() + Duration::from_secs(delay.min(Self::WARM_BACKOFF_MAX_SECS));
         map.insert(domain.to_string(), (consecutive, next));
@@ -1878,6 +1904,8 @@ mod status_snapshot_tests {
                     enabled: true,
                     homepage: None,
                     default_route: RoutePolicy::auto(),
+                    verify: VerifyMode::Real,
+                    hidden: false,
                 });
                 Ok(())
             })
@@ -1945,6 +1973,8 @@ mod status_snapshot_tests {
                         enabled: true,
                         homepage: None,
                         default_route: RoutePolicy::auto(),
+                        verify: VerifyMode::Real,
+                        hidden: false,
                     });
                 }
                 Ok(())
@@ -2068,6 +2098,8 @@ mod status_snapshot_tests {
                     enabled: true,
                     homepage: None,
                     default_route: RoutePolicy::direct(),
+                    verify: VerifyMode::Real,
+                    hidden: false,
                 });
                 config.advanced.ip_timeout_ms = 500;
                 Ok(())
@@ -2120,6 +2152,67 @@ mod status_snapshot_tests {
         assert_eq!(
             after_second, after_first,
             "a deferred domain must not be warmed again while backed off"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn warm_groups_skips_hidden_and_disabled_sites() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = HakimiRuntime::new(Some(dir.path().to_path_buf())).unwrap();
+        runtime
+            .config
+            .mutate(|config| {
+                config.groups.retain(|group| group.id == "github");
+                for (id, hidden, enabled) in [
+                    ("visible", false, true),
+                    ("hiddenone", true, false),
+                    ("offone", false, false),
+                ] {
+                    config.groups.push(GroupConfig {
+                        id: id.into(),
+                        name: id.into(),
+                        domains: vec![DomainRule::new(format!("{id}.test"))],
+                        enabled,
+                        homepage: None,
+                        default_route: RoutePolicy::direct(),
+                        verify: VerifyMode::Real,
+                        hidden,
+                    });
+                }
+                config.advanced.ip_timeout_ms = 500;
+                Ok(())
+            })
+            .unwrap();
+        for id in ["visible", "hiddenone", "offone"] {
+            runtime.cache.put_last_good(LastGoodEntry {
+                domain: format!("{id}.test"),
+                ip: "192.0.2.1".parse().unwrap(),
+                source: crate::strategy::IpSource::Cache,
+                saved_at: crate::util::now(),
+                catalog_version: 0,
+            });
+        }
+
+        runtime.warm_groups().await;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if runtime.warm_backoff.lock().contains_key("visible.test") {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the enabled site must be warmed, or the test proves nothing"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let tried = runtime.warm_backoff.lock().clone();
+        assert!(
+            !tried.contains_key("hiddenone.test"),
+            "a hidden site must not be warmed after a restart"
+        );
+        assert!(
+            !tried.contains_key("offone.test"),
+            "a disabled site must not be warmed after a restart"
         );
     }
 
@@ -2229,7 +2322,10 @@ mod status_snapshot_tests {
             .unwrap();
 
         runtime.start().await.unwrap();
-        assert!(runtime.relay.read().is_none(), "no relay handle when disabled");
+        assert!(
+            runtime.relay.read().is_none(),
+            "no relay handle when disabled"
+        );
         // Nothing may be listening on the reserved port.
         assert!(
             std::net::TcpListener::bind(("127.0.0.1", port)).is_ok(),
@@ -2296,6 +2392,8 @@ mod status_snapshot_tests {
             enabled: true,
             homepage: None,
             default_route: RoutePolicy::auto(),
+            verify: VerifyMode::Real,
+            hidden: false,
         });
         let with_site = crate::pac::generate(&config, addr, false);
         let paused = crate::pac::generate(&config, addr, true);
@@ -2308,15 +2406,21 @@ mod status_snapshot_tests {
             "the first poll only seeds the baseline"
         );
         assert!(
-            !watch.poll(2, false, || baseline.clone(), || {
-                panic!("an unchanged script must not check eligibility")
-            }),
+            !watch.poll(
+                2,
+                false,
+                || baseline.clone(),
+                || { panic!("an unchanged script must not check eligibility") }
+            ),
             "an edit that leaves the PAC alone must not nudge"
         );
         assert!(
-            !watch.poll(2, false, || panic!("an idle tick must not rebuild the PAC"), || {
-                panic!("an idle tick must not check eligibility")
-            }),
+            !watch.poll(
+                2,
+                false,
+                || panic!("an idle tick must not rebuild the PAC"),
+                || { panic!("an idle tick must not check eligibility") }
+            ),
             "an idle tick must not nudge"
         );
         assert!(
@@ -2336,14 +2440,43 @@ mod status_snapshot_tests {
             "a resume without takeover must not nudge"
         );
         assert!(
-            !watch.poll(4, false, || with_site.clone(), || {
-                panic!("an unchanged script must not check eligibility")
-            }),
+            !watch.poll(
+                4,
+                false,
+                || with_site.clone(),
+                || { panic!("an unchanged script must not check eligibility") }
+            ),
             "a revision bump with an unchanged script must not nudge"
         );
         assert!(
             watch.poll(5, false, || baseline.clone(), || true),
             "removing a site must nudge"
+        );
+    }
+
+    #[test]
+    fn only_a_verify_change_retires_the_pools() {
+        let base = AppConfig::default();
+        let mut renamed = base.clone();
+        renamed.groups[0].name.push_str(" renamed");
+        renamed.groups[0].homepage = Some("https://example.com/".into());
+        assert!(
+            !verify_modes_changed(&base, &renamed),
+            "a rename or a homepage edit must keep every warm connection"
+        );
+
+        let mut flipped = base.clone();
+        flipped.groups[0].verify = VerifyMode::Off;
+        assert!(
+            verify_modes_changed(&base, &flipped),
+            "turning verification off must force fresh connections"
+        );
+
+        let mut reordered = base.clone();
+        reordered.groups.reverse();
+        assert!(
+            !verify_modes_changed(&base, &reordered),
+            "reordering groups does not change any rule's mode"
         );
     }
 }

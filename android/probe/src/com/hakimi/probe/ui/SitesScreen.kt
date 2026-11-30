@@ -14,7 +14,7 @@ class SitesScreen(private val context: Context, private val host: Host) {
 
     private val content = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(0, context.dp(12f), 0, context.dp(104f))
+        setPadding(0, context.dp(12f), 0, context.dp(24f))
     }
 
     private lateinit var listRows: LinearLayout
@@ -53,7 +53,14 @@ class SitesScreen(private val context: Context, private val host: Host) {
         val sig = buildString {
             sites.forEach {
                 append(it.id).append(':').append(it.enabled).append(':')
-                    .append(it.summary).append(':').append(it.state).append(';')
+                    .append(it.summary).append(':').append(it.state).append(':')
+                    .append(it.name).append(':').append(it.homepage).append(':')
+                    .append(it.defaultRoute).append(':').append(it.verify).append(':')
+                    .append(it.custom).append(':')
+                it.domainRules.forEach { rule ->
+                    append(rule.pattern).append('=').append(rule.route).append(',')
+                }
+                append(';')
             }
         }
         if (sig == signature) return

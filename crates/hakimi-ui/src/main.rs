@@ -42,7 +42,7 @@ pub(crate) use model::build_snapshot;
 #[cfg(test)]
 pub(crate) use model::icon_key_for;
 pub(crate) use model::{
-    build_sites, builtin_group_ids, doh_entries, doh_summary, finish_snapshot, format_route,
+    build_sites, doh_entries, doh_summary, finish_snapshot, format_route,
     mirror_entries, mirror_summary, normalize_domain_host, parse_route, route_from_preset,
     route_preset_index, text, DohObservation, NetStatus, SiteData, SweepState,
 };
@@ -555,6 +555,8 @@ struct SiteDraft {
     homepage: String,
     default_preset: i32,
     default_custom: String,
+    default_sni: String,
+    verify: i32,
 }
 
 fn domain_sni_hosts(route: &RoutePolicy) -> Option<Vec<String>> {
@@ -585,6 +587,11 @@ fn parse_sni_hosts(raw: &str) -> Result<Vec<String>> {
 }
 
 fn build_group(config: &AppConfig, draft: &SiteDraft) -> Result<GroupConfig> {
+    let existing = if draft.is_new {
+        None
+    } else {
+        config.group(&draft.id).cloned()
+    };
     let mut domains: Vec<DomainRule> = Vec::new();
     for row in &draft.domains {
         let pattern = normalize_domain_host(&row.pattern)?;
@@ -620,10 +627,10 @@ fn build_group(config: &AppConfig, draft: &SiteDraft) -> Result<GroupConfig> {
             bail!("域名 {} 已属于站点「{}」", conflict.pattern, other.name);
         }
     }
-    let default_route = if draft.default_preset == 4 {
-        parse_route(&draft.default_custom)?
-    } else {
-        route_from_preset(draft.default_preset).unwrap_or_default()
+    let default_route = match draft.default_preset {
+        3 => RoutePolicy::sni(parse_sni_hosts(&draft.default_sni)?),
+        4 => parse_route(&draft.default_custom)?,
+        _ => route_from_preset(draft.default_preset).unwrap_or_default(),
     };
     let name = if draft.name.trim().is_empty() {
         domains[0].pattern.clone()
@@ -644,11 +651,6 @@ fn build_group(config: &AppConfig, draft: &SiteDraft) -> Result<GroupConfig> {
         }
     };
 
-    let existing = if draft.is_new {
-        None
-    } else {
-        config.group(&draft.id).cloned()
-    };
     let mut group = existing.unwrap_or_default();
     group.id = if draft.is_new {
         unique_group_id(config, &domains[0].pattern)
@@ -659,6 +661,7 @@ fn build_group(config: &AppConfig, draft: &SiteDraft) -> Result<GroupConfig> {
     group.domains = domains;
     group.homepage = homepage;
     group.default_route = default_route;
+    group.verify = model::verify_from_preset(draft.verify);
     if draft.is_new {
         group.enabled = true;
     }
@@ -860,14 +863,20 @@ fn refresh_snapshot(ctx: &AppContext) -> app_state::UiSnapshot {
 
     let (sites, subtitle) = finish_snapshot(raw_sites, selected, running, starting, Some(phase));
     let net = network_status(runtime, &settings);
+    let (mut visible, hidden_sites): (Vec<SiteData>, Vec<SiteData>) =
+        sites.into_iter().partition(|site| !site.hidden);
+    for (index, site) in visible.iter_mut().enumerate() {
+        site.first = index == 0;
+    }
     let sites_summary = format!(
         "{} 个 · 已启用 {}",
-        sites.len(),
-        sites.iter().filter(|site| site.enabled).count()
+        visible.len(),
+        visible.iter().filter(|site| site.enabled).count()
     );
 
     app_state::UiSnapshot {
-        sites,
+        sites: visible,
+        sites_hidden: hidden_sites,
         subtitle,
         sites_summary,
         running,
@@ -964,6 +973,13 @@ impl Ui {
         if s.sites.get() != snap.sites {
             s.sites.set(snap.sites);
         }
+        if s.sites_hidden.get() != snap.sites_hidden {
+            s.sites_hidden.set(snap.sites_hidden.clone());
+        }
+        set_i32(
+            s.sites_hidden_count,
+            snap.sites_hidden.len().try_into().unwrap_or(i32::MAX),
+        );
         set_str(s.status_subtitle, snap.subtitle);
         set_str(s.sites_summary, snap.sites_summary);
         set_bool(s.running, snap.running);
@@ -1197,9 +1213,29 @@ impl Ui {
                 }
                 self.refresh();
             }
+            Action::HideSite(id) => {
+                if let Err(error) = runtime.set_group_hidden(&id, true) {
+                    tracing::warn!(error = %format!("{error:#}"), "could not hide the site");
+                }
+                self.refresh();
+            }
+            Action::UnhideSite(id) => {
+                if let Err(error) = runtime.set_group_hidden(&id, false) {
+                    tracing::warn!(error = %format!("{error:#}"), "could not unhide the site");
+                }
+                self.refresh();
+            }
+            Action::ToggleShowHidden => {
+                let shown = !s.sites_hidden_shown.get();
+                s.sites_hidden_shown.set(shown);
+                self.refresh();
+            }
             Action::SelectAll(enabled) => {
                 let _ = runtime.config().mutate(|config| {
                     for group in &mut config.groups {
+                        if enabled && group.hidden {
+                            continue;
+                        }
                         group.enabled = enabled;
                     }
                     Ok(())
@@ -1358,7 +1394,6 @@ impl Ui {
             }
             Action::OpenEditor(id) => {
                 let config = runtime.config().snapshot();
-                let builtins = builtin_group_ids();
                 match config.group(&id) {
                     Some(group) => {
                         s.editor_is_new.set(false);
@@ -1373,7 +1408,20 @@ impl Ui {
                         } else {
                             String::new()
                         });
-                        s.editor_deletable.set(!builtins.contains(&group.id));
+                        s.editor_default_sni.set(if preset == 3 {
+                            domain_sni_hosts(&group.default_route)
+                                .map(|hosts| hosts.join(", "))
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        });
+                        s.editor_verify
+                            .set(model::verify_preset_index(group.verify) as usize);
+                        s.editor_off_armed.set(false);
+                        s.editor_deletable
+                            .set(!hakimi_core::config::is_builtin_group(&group.id));
+                        s.editor_read_only
+                            .set(hakimi_core::config::is_builtin_group(&group.id));
                         let rows: Vec<EditorRowState> = app_state::with_editor_rows(|| {
                             group
                                 .domains
@@ -1409,7 +1457,11 @@ impl Ui {
                         s.editor_homepage.set(String::new());
                         s.editor_default_preset.set(0);
                         s.editor_default_custom.set(String::new());
+                        s.editor_default_sni.set(String::new());
+                        s.editor_verify.set(0);
+                        s.editor_off_armed.set(false);
                         s.editor_deletable.set(false);
+                        s.editor_read_only.set(false);
                     }
                 }
                 s.editor_error.set(String::new());
@@ -1417,6 +1469,7 @@ impl Ui {
             }
             Action::CloseEditor => {
                 s.editor_open.set(false);
+                s.editor_off_armed.set(false);
                 s.editor_error.set(String::new());
             }
             Action::AddDomain => {
@@ -1441,6 +1494,15 @@ impl Ui {
                 }
             }
             Action::SaveEditor => {
+                if s.editor_read_only.get() {
+                    return;
+                }
+                if s.editor_verify.get() == 2 && !s.editor_off_armed.get() {
+                    s.editor_off_armed.set(true);
+                    s.editor_error
+                        .set("关闭校验会接受任意上游证书；再点一次保存确认。".into());
+                    return;
+                }
                 let draft = SiteDraft {
                     id: s.editor_id.get(),
                     is_new: s.editor_is_new.get(),
@@ -1459,6 +1521,8 @@ impl Ui {
                     homepage: s.editor_homepage.get(),
                     default_preset: s.editor_default_preset.get(),
                     default_custom: s.editor_default_custom.get(),
+                    default_sni: s.editor_default_sni.get(),
+                    verify: s.editor_verify.get() as i32,
                 };
                 let config = runtime.config().snapshot();
                 let saved = build_group(&config, &draft).and_then(|group| {
@@ -1468,6 +1532,7 @@ impl Ui {
                 match saved {
                     Ok(()) => {
                         s.editor_open.set(false);
+                        s.editor_off_armed.set(false);
                         s.editor_error.set(String::new());
                         self.refresh();
                     }
@@ -1708,15 +1773,10 @@ fn main_window_request(ui: std::rc::Rc<Ui>, tx: Sender<Action>) -> WindowRequest
         })
 }
 
-/// Windows: run without a main window and open the UI on demand. Closing the
-/// window destroys it, which is what actually returns its memory.
+/// Windows: run without a main window and open the UI on demand.
 ///
-/// windui keeps its shared Direct2D/DirectWrite device chain for the process
-/// lifetime unless asked to release it. The local windui fork exposes
-/// `release_shared_device_if_idle()`; this tick calls it once the window is
-/// really gone, returning the UI's GPU/font caches (tens of MB for this UI)
-/// to the system. The next open recreates them lazily. The API itself refuses
-/// while any window is alive, so a fast reopen is safe.
+/// Once the window is gone the tick releases windui's shared D2D/DWrite
+/// device chain; the next open rebuilds it lazily.
 #[cfg(windows)]
 fn run_resident(mut app: App, ui: std::rc::Rc<Ui>, tx: Sender<Action>, start_hidden: bool) {
     let tick_ui = ui.clone();
@@ -1726,8 +1786,6 @@ fn run_resident(mut app: App, ui: std::rc::Rc<Ui>, tx: Sender<Action>, start_hid
         if tick_ui.reclaim_editor_rows.replace(false) {
             app_state::release_editor_rows();
         }
-        // Only UI-originated memory: the proxy runtime is untouched. No-op
-        // while a window is open or after the chain was already released.
         if !window_open(MAIN_WINDOW_KEY) && windui::platform::release_shared_device_if_idle() {
             tracing::info!("released the shared UI device caches");
         }
@@ -2004,8 +2062,8 @@ fn main() -> Result<()> {
         handler_ui.sync_root();
     });
     *ui.tx.borrow_mut() = Some(tx.clone());
-    if std::env::var("HAKIMI_UI_EDITOR").is_ok() {
-        ui.handle(Action::OpenEditor(String::new()));
+    if let Ok(id) = std::env::var("HAKIMI_UI_EDITOR") {
+        ui.handle(Action::OpenEditor(id));
     }
 
     // Tray keeps the app alive with the window closed and mirrors key actions.

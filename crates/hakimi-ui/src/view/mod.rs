@@ -10,6 +10,51 @@ use windui::prelude::*;
 
 use crate::app_state::{Action, UiSignals};
 
+/// Right-click menu for a site row, rebuilt on every right-click.
+pub(crate) fn site_menu(
+    tx: Sender<Action>,
+    id: String,
+    builtin: bool,
+    hidden: bool,
+    enabled: bool,
+) -> Vec<MenuItem> {
+    let open_tx = tx.clone();
+    let open_id = id.clone();
+    let mut menu = vec![MenuItem::run(
+        if builtin { "查看" } else { "编辑" },
+        move |_| {
+            let _ = open_tx.send(Action::OpenEditor(open_id.clone()));
+        },
+        false,
+    )];
+    if hidden {
+        let unhide_tx = tx.clone();
+        let unhide_id = id.clone();
+        menu.push(MenuItem::run(
+            "取消隐藏（不会自动加速）",
+            move |_| {
+                let _ = unhide_tx.send(Action::UnhideSite(unhide_id.clone()));
+            },
+            false,
+        ));
+    } else {
+        let hide_tx = tx.clone();
+        let hide_id = id.clone();
+        menu.push(MenuItem::run(
+            if enabled {
+                "隐藏并停止加速"
+            } else {
+                "隐藏"
+            },
+            move |_| {
+                let _ = hide_tx.send(Action::HideSite(hide_id.clone()));
+            },
+            false,
+        ));
+    }
+    menu
+}
+
 /// The full UI tree. `s.root` is written explicitly after every action so the
 /// switcher sees the change: a derived signal's version only tracks one source,
 /// so a map over window_open/page/show_onboarding would miss page changes.

@@ -36,6 +36,7 @@ private fun inputField(
     hint: String,
     multiline: Boolean = false,
     numeric: Boolean = false,
+    readOnly: Boolean = false,
 ): EditText = EditText(context).apply {
     setText(value)
     this.hint = hint
@@ -59,6 +60,10 @@ private fun inputField(
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
     }
     setSelection(text.length)
+    if (readOnly) {
+        isEnabled = false
+        setTextColor(Palette.TEXT_2)
+    }
 }
 
 private fun fieldBlock(context: Context, label: String, field: View, top: Float = 12f): LinearLayout =
@@ -93,6 +98,11 @@ private fun infoRow(context: Context, label: String, value: String, onClick: (()
 
 private val ROW_ROUTE_PRESETS = listOf("继承默认", "直连", "ECH", "SNI 伪装", "自定义")
 
+private val VERIFY_MODES = listOf("real", "sni", "off")
+private val VERIFY_LABELS = listOf("真实域名", "跟随 SNI", "关闭校验")
+
+private fun verifyIndex(mode: String): Int = VERIFY_MODES.indexOf(mode)
+
 private fun EditText.watchText(action: (String) -> Unit) {
     addTextChangedListener(object : TextWatcher {
         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -124,16 +134,22 @@ class SiteEditorSheet(
     private var routePopup: PopupWindow? = null
 
     fun show() {
+        val readOnly = site != null && !site.custom
         val sheet = Sheet(
             context,
-            if (site == null) "添加站点" else "编辑站点",
+            when {
+                site == null -> "添加站点"
+                readOnly -> "查看站点"
+                else -> "编辑站点"
+            },
             site?.name
         )
-        val name = inputField(context, site?.name.orEmpty(), "例如 Pixiv")
+        val name = inputField(context, site?.name.orEmpty(), "例如 Pixiv", readOnly = readOnly)
         val homepage = inputField(
             context,
             site?.homepage.orEmpty(),
-            "https://example.com"
+            "https://example.com",
+            readOnly = readOnly
         )
 
         val drafts = site?.domainRules
@@ -149,8 +165,13 @@ class SiteEditorSheet(
                 if (index > 0) block.setPadding(0, context.dp(10f), 0, 0)
 
                 val line = context.row()
-                val pattern = inputField(context, draft.pattern, "例如 www.pixiv.net")
-                pattern.watchText { draft.pattern = it }
+                val pattern = inputField(
+                    context,
+                    draft.pattern,
+                    "例如 www.pixiv.net",
+                    readOnly = readOnly
+                )
+                if (!readOnly) pattern.watchText { draft.pattern = it }
                 line.addView(pattern, LinearLayout.LayoutParams(
                     0,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -172,14 +193,16 @@ class SiteEditorSheet(
                         Palette.BORDER,
                         1f
                     )
-                    isClickable = true
-                    isFocusable = true
+                    isClickable = !readOnly
+                    isFocusable = !readOnly
                     contentDescription = "线路：${ROW_ROUTE_PRESETS[draft.preset]}"
                 }
-                route.clickOnce {
-                    openRouteMenu(route, draft.preset) { preset ->
-                        draft.preset = preset
-                        renderRows()
+                if (!readOnly) {
+                    route.clickOnce {
+                        openRouteMenu(route, draft.preset) { preset ->
+                            draft.preset = preset
+                            renderRows()
+                        }
                     }
                 }
                 line.addView(route, LinearLayout.LayoutParams(
@@ -187,7 +210,7 @@ class SiteEditorSheet(
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { marginStart = context.dp(6f) })
 
-                if (drafts.size > 1) {
+                if (drafts.size > 1 && !readOnly) {
                     val remove = context.text("移除", 12f, Palette.TEXT_2, medium = true).apply {
                         gravity = Gravity.CENTER
                         setPadding(context.dp(6f), context.dp(10f), context.dp(6f), context.dp(10f))
@@ -211,9 +234,10 @@ class SiteEditorSheet(
                     val sni = inputField(
                         context,
                         draft.sni,
-                        "多个用逗号分隔"
+                        "多个用逗号分隔",
+                        readOnly = readOnly
                     )
-                    sni.watchText { draft.sni = it }
+                    if (!readOnly) sni.watchText { draft.sni = it }
                     block.addView(sni, LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
@@ -221,8 +245,13 @@ class SiteEditorSheet(
                 }
                 if (draft.preset == 4) {
                     block.addView(subFieldLabel(context, "自定义线路"))
-                    val custom = inputField(context, draft.custom, "例如 ech+direct")
-                    custom.watchText { draft.custom = it }
+                    val custom = inputField(
+                        context,
+                        draft.custom,
+                        "例如 ech+direct",
+                        readOnly = readOnly
+                    )
+                    if (!readOnly) custom.watchText { draft.custom = it }
                     block.addView(custom, LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
@@ -241,9 +270,12 @@ class SiteEditorSheet(
             isClickable = true
             isFocusable = true
         }
-        addDomain.clickOnce {
-            drafts.add(RowDraft())
-            renderRows()
+        if (readOnly) addDomain.visibility = View.GONE
+        if (!readOnly) {
+            addDomain.clickOnce {
+                drafts.add(RowDraft())
+                renderRows()
+            }
         }
 
         val domainSection = context.column()
@@ -258,9 +290,17 @@ class SiteEditorSheet(
         val custom = inputField(
             context,
             if (selectedPreset == 4) site?.defaultRoute.orEmpty() else "",
-            "例如 ech+direct"
+            "例如 ech+direct",
+            readOnly = readOnly
         )
         val customBlock = fieldBlock(context, "自定义线路", custom)
+        val defaultSni = inputField(
+            context,
+            if (selectedPreset == 3) sniHosts(site?.defaultRoute.orEmpty()).joinToString(", ") else "",
+            "多个用逗号分隔，留空使用默认候选",
+            readOnly = readOnly
+        )
+        val defaultSniBlock = fieldBlock(context, "默认伪装主机", defaultSni)
 
         fun updateChips() {
             chips.forEachIndexed { index, chip ->
@@ -273,15 +313,18 @@ class SiteEditorSheet(
                 }
             }
             customBlock.visibility = if (selectedPreset == 4) View.VISIBLE else View.GONE
+            defaultSniBlock.visibility = if (selectedPreset == 3) View.VISIBLE else View.GONE
         }
 
         presetNames.forEachIndexed { index, label ->
             val chip = context.text(label, 11f, Palette.TEXT_2, medium = true).apply {
                 gravity = Gravity.CENTER
                 setPadding(context.dp(6f), context.dp(10f), context.dp(6f), context.dp(10f))
-                clickOnce {
-                    selectedPreset = index
-                    updateChips()
+                if (!readOnly) {
+                    clickOnce {
+                        selectedPreset = index
+                        updateChips()
+                    }
                 }
             }
             chips += chip
@@ -290,6 +333,61 @@ class SiteEditorSheet(
             })
         }
         updateChips()
+
+        val initialVerify = site?.verify?.let(::verifyIndex) ?: 0
+        var selectedVerify = if (initialVerify < 0) 0 else initialVerify
+        var offArmed = false
+
+        val verifyChips = ArrayList<TextView>()
+        val verifyRow = context.row()
+        val verifyHint = context.text("", 11f, Palette.RED).apply {
+            visibility = View.GONE
+            setPadding(context.dp(2f), context.dp(8f), 0, 0)
+        }
+
+        fun updateVerifyChips() {
+            verifyChips.forEachIndexed { index, chip ->
+                val active = index == selectedVerify
+                chip.setTextColor(if (active) Palette.DARK_TEXT else Palette.TEXT_2)
+                chip.background = if (active) {
+                    context.rounded(Palette.ACCENT, 12f)
+                } else {
+                    context.ripple(Palette.SURFACE, 12f, 0x150EA5E9, Palette.BORDER, 1f)
+                }
+            }
+            val text = if (selectedVerify == 2) "关闭校验会接受任意上游证书" else ""
+            verifyHint.text = text
+            verifyHint.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
+        }
+
+        VERIFY_LABELS.forEachIndexed { index, label ->
+            val chip = context.text(label, 11f, Palette.TEXT_2, medium = true).apply {
+                gravity = Gravity.CENTER
+                setPadding(context.dp(6f), context.dp(10f), context.dp(6f), context.dp(10f))
+                if (!readOnly) {
+                    clickOnce {
+                        selectedVerify = index
+                        offArmed = false
+                        updateVerifyChips()
+                    }
+                }
+            }
+            verifyChips += chip
+            verifyRow.addView(chip, LinearLayout.LayoutParams(0, context.dp(40f), 1f).apply {
+                if (index > 0) marginStart = context.dp(6f)
+            })
+        }
+        updateVerifyChips()
+
+        val verifyBlock = context.column().apply {
+            setPadding(0, context.dp(14f), 0, 0)
+            addView(fieldLabel(context, "证书校验"))
+            addView(verifyRow)
+            addView(verifyHint)
+            addView(context.text("只对使用 SNI 的线路生效；直连/ECH 不受影响", 10.5f, Palette.MUTED).apply {
+                setPadding(context.dp(2f), context.dp(8f), 0, 0)
+            })
+        }
 
         val error = context.text("", 11f, Palette.RED).apply {
             visibility = View.GONE
@@ -305,11 +403,27 @@ class SiteEditorSheet(
             addView(chipRow)
         })
         sheet.add(customBlock)
+        sheet.add(defaultSniBlock)
+        sheet.add(verifyBlock)
         sheet.add(error)
+
+        if (readOnly) {
+            sheet.add(context.text("内置站点随版本更新，不可修改", 11f, Palette.MUTED).apply {
+                setPadding(0, context.dp(14f), 0, 0)
+            })
+            sheet.buttons("关闭", { sheet.dismiss() })
+            sheet.setOnDismissListener { routePopup?.dismiss() }
+            sheet.show()
+            return
+        }
 
         sheet.buttons("保存", {
             val nameText = name.text.toString().trim()
             runCatching {
+                if (selectedVerify == 2 && !offArmed) {
+                    offArmed = true
+                    throw IllegalArgumentException("关闭校验会接受任意上游证书；再点一次保存确认")
+                }
                 val rules = buildRules(drafts)
                 val defaultSpec = if (selectedPreset == 4) {
                     val text = custom.text.toString().trim()
@@ -317,6 +431,8 @@ class SiteEditorSheet(
                         throw IllegalArgumentException("请填写自定义默认线路")
                     }
                     text
+                } else if (selectedPreset == 3) {
+                    sniHostSpec(defaultSni.text.toString())
                 } else {
                     routePresetSpec(selectedPreset)
                 }
@@ -337,6 +453,7 @@ class SiteEditorSheet(
                     put("name", nameText.ifEmpty { primary })
                     put("domains", domainRulesJson(rules))
                     put("defaultRoute", defaultRoute)
+                    put("verify", VERIFY_MODES[selectedVerify])
                     put("enabled", site?.enabled ?: true)
                     put("homepage", homepageText)
                 }
@@ -473,35 +590,10 @@ class SiteEditorSheet(
         else -> 4
     }
 
-    private fun isSniSpec(spec: String): Boolean {
-        val parts = spec.split('+').map { it.trim() }.filter { it.isNotEmpty() }
-        if (parts.isEmpty() || parts.size > 2) return false
-        val head = parts.first()
-        if (head != "sni" && !head.startsWith("sni:")) return false
-        return parts.drop(1).all { it == "direct" }
-    }
-
-    private fun sniHosts(spec: String): List<String> =
-        spec.split('+')
-            .map { it.trim() }
-            .firstOrNull { it.startsWith("sni:") }
-            ?.substringAfter(':')
-            ?.split(',')
-            ?.map { it.trim() }
-            ?.filter { it.isNotEmpty() }
-            .orEmpty()
-
     private fun rowRouteSpec(draft: RowDraft): String = when (draft.preset) {
         1 -> "direct"
         2 -> "ech+direct"
-        3 -> {
-            val hosts = draft.sni
-                .split(',', '，', ';', '；', ' ', '\n', '\t')
-                .map { it.trim().lowercase() }
-                .filter { it.isNotEmpty() }
-                .distinct()
-            if (hosts.isEmpty()) "sni+direct" else "sni:${hosts.joinToString(",")}+direct"
-        }
+        3 -> sniHostSpec(draft.sni)
         4 -> {
             val text = draft.custom.trim()
             if (text.isEmpty()) throw IllegalArgumentException("请填写自定义线路")
@@ -708,7 +800,7 @@ class SiteDetailSheet(
         sheet.add(info)
 
         sheet.buttons(
-            "编辑站点",
+            if (site.custom) "编辑站点" else "查看配置",
             {
                 sheet.dismiss()
                 host.openEditor(site)

@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use hakimi_core::config::{AppConfig, DomainRule, GroupConfig, ProxyMode, RoutePolicy};
+use hakimi_core::config::{
+    AppConfig, DomainRule, GroupConfig, ProxyMode, RoutePolicy, VerifyMode,
+};
 use hakimi_core::runtime::HakimiRuntime;
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jstring, JNI_FALSE, JNI_TRUE};
@@ -74,6 +76,8 @@ fn initialize(data_dir: &str) -> Result<()> {
             enabled: true,
             homepage: Some("https://crypto.cloudflare.com/cdn-cgi/trace".to_string()),
             default_route: RoutePolicy::ech_shared(),
+            verify: VerifyMode::Real,
+            hidden: false,
         });
     }
     runtime
@@ -153,6 +157,7 @@ fn default_catalog_urls() -> String {
 }
 
 
+
 fn apply_config(raw: &str) -> Result<()> {
     let host = host()?;
     let config: AppConfig = serde_json::from_str(raw).context("parsing config JSON")?;
@@ -166,7 +171,11 @@ fn set_group_enabled(id: &str, enabled: bool) -> Result<()> {
 
 fn upsert_group(raw: &str) -> Result<()> {
     let host = host()?;
-    let group: GroupConfig = serde_json::from_str(raw).context("parsing group JSON")?;
+    let mut group: GroupConfig = serde_json::from_str(raw).context("parsing group JSON")?;
+    // The editor omits `hidden`; keep the stored value.
+    if let Some(existing) = host.runtime.config().snapshot().group(&group.id) {
+        group.hidden = existing.hidden;
+    }
     host.runtime.upsert_group(group)?;
     Ok(())
 }
