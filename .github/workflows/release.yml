@@ -190,7 +190,6 @@ jobs:
     # 本 fork 只保 Windows 桌面壳，macOS / Android 默认跳过；要全量构建才传 targets=all。
     if: needs.prepare.outputs.is_release != 'true' && inputs.targets != 'windows'
     # 正式发布只出 Windows；macOS 只在 dry-run 里编译验证。
-    if: needs.prepare.outputs.is_release != 'true'
     runs-on: macos-latest
     env:
       # Build against an older SDK so the dmg also runs on older Macs.
@@ -247,7 +246,6 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.is_release != 'true' && inputs.targets != 'windows'
     # 正式发布只出 Windows；Android 正式签名需要 keystore secrets，dry-run 不校验。
-    if: needs.prepare.outputs.is_release != 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
