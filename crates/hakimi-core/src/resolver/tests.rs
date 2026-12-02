@@ -4,7 +4,6 @@ use super::lookup::{any_family_expired, STALE_WHILE_REVALIDATE_SECS};
 use super::*;
 use crate::cache::{CachedAnswer, CachedEch};
 use crate::dns::{ResolvedAnswer, TYPE_HTTPS};
-use std::net::SocketAddr;
 use std::time::Duration;
 
 use crate::cache::CacheManager;

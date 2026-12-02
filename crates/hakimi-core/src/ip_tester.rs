@@ -629,7 +629,6 @@ impl ServerCertVerifier for NoCertVerifier {
 /// [fork] A CloudFront alias that the filter does not reset still only holds a
 /// certificate for its own name, so groups that dial one set `verify` to
 /// [`VerifyMode::Sni`] and let that name stand in for the real one.
-
 fn dns_name(host: &str) -> Result<ServerName<'static>, ConnectError> {
     // The trailing root label is preserved: `host.` resolves to the same server while
     // a filter matching the bare name lets it through. rustls carries it verbatim, so

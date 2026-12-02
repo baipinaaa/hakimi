@@ -6,7 +6,7 @@ use super::lookup::{
     MIN_CACHE_TTL_SECS, STALE_REFRESH_BACKOFF, STALE_REFRESH_BACKOFF_MAX,
     STALE_WHILE_REVALIDATE_SECS,
 };
-use super::{EffectiveEndpoint, Resolver};
+use super::Resolver;
 use crate::cache::CachedEch;
 use crate::dns::TYPE_HTTPS;
 use crate::domain::normalize_hostname_cow;

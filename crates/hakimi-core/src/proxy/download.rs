@@ -1053,7 +1053,7 @@ pub(crate) async fn segment(
         // Images pay this probe too. It costs one handshake, but a false
         // positive would fail the whole image once the segmented path
         // started, and a broken image is worse than a slow one.
-        probe_range_support(ctx, &uri, &range_headers, &response, None).await
+        probe_range_support(ctx, &uri, &range_headers, &response).await
     };
     if !ranges_ok {
         tracing::info!(
@@ -1197,7 +1197,7 @@ mod tests {
     use crate::cache::{CacheManager, LastGoodEntry};
     use crate::catalog::RemoteIpProvider;
     use crate::config::{
-        ConfigManager, DomainRule, DownloadConfig, GroupConfig, RoutePolicy, VerifyMode,
+        ConfigManager, DomainRule, GroupConfig, RoutePolicy, VerifyMode,
     };
     use crate::decision::DecisionEngine;
     use crate::ip_tester::TlsContext;
@@ -1207,7 +1207,7 @@ mod tests {
     use crate::strategy::IpSource;
     use crate::util::now;
     use bytes::Bytes;
-    use http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri};
+    use http::{header, HeaderMap, HeaderValue, Request, Response, StatusCode, Uri};
     use http_body_util::Full;
     use hyper::body::Incoming;
     use hyper_util::rt::TokioIo;

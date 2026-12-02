@@ -3,7 +3,7 @@
 //! Field renames live in serde (`alias`), not here — migrations only upgrade
 //! shapes. Every `apply` is idempotent and leaves user-customized values alone.
 
-use super::{AdvancedConfig, AppConfig, DownloadConfig, GroupConfig, RoutePolicy};
+use super::{AdvancedConfig, AppConfig, DownloadConfig};
 
 /// Shape version this build writes. Bump when adding a migration; files
 /// without the field deserialize as 0 and catch up in one load.
@@ -163,7 +163,7 @@ mod tests {
             "cdn.poipiku.com".to_string(),
         ];
         let group = config.group_mut("poipiku").unwrap();
-        group.default_route = RoutePolicy::auto();
+        group.default_route = super::RoutePolicy::auto();
         group.domains.retain(|rule| rule.pattern == "poipiku.com");
         group.domains[0].route = None;
         config
@@ -250,11 +250,6 @@ mod tests {
         assert_eq!(custom.advanced.download.min_size_bytes, 4 * 1024 * 1024);
     }
 
-    /// The first version of the settings card created the rule on the first
-    /// click, with an empty address. That half-created rule has to pick up the
-    /// shipped address instead of staying blank forever.
-    #[test]
-    #[test]
     /// A file written by the previous release pins the v2 list verbatim. It is
     /// the default, not a choice, so it must pick up the asset CDN.
     #[test]

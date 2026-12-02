@@ -2286,7 +2286,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let manager =
             ConfigManager::new(dir.path().join("config.json"), AppConfig::default()).unwrap();
-        let mut watch = manager.revision_watch();
+        let watch = manager.revision_watch();
         assert!(!watch.has_changed().unwrap());
         manager
             .set_group_enabled("github", false)

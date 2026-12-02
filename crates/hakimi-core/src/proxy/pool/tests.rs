@@ -1353,7 +1353,7 @@ async fn a_stalled_discovery_releases_its_followers() {
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     let started = std::time::Instant::now();
-    let follower = match pool.send(request(&uri), true).await {
+    let _follower = match pool.send(request(&uri), true).await {
         Ok(_) => panic!("the leader is parked on a stalled discovery"),
         Err(error) => error,
     };
@@ -1848,7 +1848,7 @@ fn bench_slow_host_lookup() {
     let per_thread = 2_000_000;
     let host_storage: Vec<String> = (0..4096).map(|index| format!("h{index}.example")).collect();
     let host_names: Vec<&str> = host_storage.iter().map(String::as_str).collect();
-    let lookup: fn(&SlowHosts, &str) -> bool = black_box(bench_slow_lookup);
+    let _lookup: fn(&SlowHosts, &str) -> bool = black_box(bench_slow_lookup);
     let started = Instant::now();
     std::thread::scope(|scope| {
         for _ in 0..10 {
