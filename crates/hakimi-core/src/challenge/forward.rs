@@ -270,6 +270,15 @@ async fn open_connection(
     let mut h2_builder = http2::client::Builder::new();
     let _ = h2_builder.settings_order(super::h2::settings_order());
     let _ = h2_builder.headers_pseudo_order(super::h2::pseudo_order());
+    // `settings_order` 只排顺序，真正发给对端的**值**要在这些 setter 上给。
+    // 不设窗口就用 h2 的默认 65535：服务端发满连接窗口就停下来等 WINDOW_UPDATE，
+    // 表现为「响应头 200、body 恰好 65535 字节、之后一直没数据」——2026-12-02 实测
+    // linux.do 就是这样卡了 10 秒。四个值与 Chrome 的 SETTINGS 帧一一对应。
+    let _ = h2_builder.header_table_size(super::h2::CHROME_SETTING_VALUES[0]);
+    let _ = h2_builder.enable_push(super::h2::CHROME_SETTING_VALUES[1] != 0);
+    let _ = h2_builder.initial_window_size(super::h2::CHROME_SETTING_VALUES[2]);
+    let _ = h2_builder.max_header_list_size(super::h2::CHROME_SETTING_VALUES[3]);
+    let _ = h2_builder.initial_connection_window_size(super::h2::CHROME_CONNECTION_WINDOW);
     let (sender, connection) = h2_builder
         .handshake::<_, bytes::Bytes>(stream)
         .await
