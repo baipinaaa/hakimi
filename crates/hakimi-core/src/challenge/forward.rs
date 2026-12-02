@@ -23,6 +23,13 @@ use super::tls;
 /// 整条链路（TCP → TLS → h2 → 响应头）的上限。
 const CHALLENGE_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// 响应体的空闲读取上限：超过这个时间还没读完，就带着已有数据返回。
+///
+/// Cloudflare 判定慢的时候会先把响应头吐出来、再把 body 挂住；整体 20 秒超时
+/// 会把「已经拿到的头」一起丢掉，日志里就只剩一句 `TlsTimeout`，看不出是哪一段
+/// 卡住。分开计时 + 空闲超时才能定位。
+const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// 该域名是否要求走拟真客户端。
 pub fn enabled_for(ctx: &ProxyContext, host: &str) -> bool {
     ctx.config.snapshot().advanced.challenge.matches(host)
@@ -127,9 +134,11 @@ async fn exchange(
     parts: &http::request::Parts,
     body: &bytes::Bytes,
 ) -> Result<Response<ProxyBody>> {
+    let started = Instant::now();
     let stream = TcpStream::connect((plan.ip, plan.port))
         .await
         .map_err(|error| anyhow!("连接 {}:{} 失败: {error}", plan.ip, plan.port))?;
+    let tcp_ms = started.elapsed().as_millis();
 
     // `FakeSni` 用配置的别名握手；`Real`/`Ech` 用域名本身。校验名与 SNI 保持
     // 一致，因为 CloudFront 这类前置只签自己名字的证书。
@@ -149,6 +158,7 @@ async fn exchange(
         verify,
     )
     .await?;
+    let tls_ms = started.elapsed().as_millis();
 
     // 必须走自定义 Builder：`http2::client::handshake` 用的是默认 SETTINGS 与默认
     // 伪头顺序，那样 h2.rs 里那两套 Chrome 参数就白定义了。
@@ -195,13 +205,32 @@ async fn exchange(
     let response = response_future
         .await
         .map_err(|error| anyhow!("读取 HTTP/2 响应头失败: {error}"))?;
+    let head_ms = started.elapsed().as_millis();
+    let status = response.status();
 
     let (head, mut incoming) = response.into_parts();
     let mut collected = Vec::new();
-    while let Some(chunk) = incoming.data().await {
-        let chunk = chunk.map_err(|error| anyhow!("读取 HTTP/2 响应体失败: {error}"))?;
-        collected.extend_from_slice(&chunk);
+    let mut truncated = false;
+    loop {
+        match timeout(BODY_IDLE_TIMEOUT, incoming.data()).await {
+            Ok(Some(Ok(chunk))) => collected.extend_from_slice(&chunk),
+            Ok(Some(Err(error))) => return Err(anyhow!("读取 HTTP/2 响应体失败: {error}")),
+            Ok(None) => break,
+            Err(_) => {
+                truncated = true;
+                break;
+            }
+        }
     }
+    tracing::info!(
+        "[challenge] {} {} -> {} tcp={tcp_ms}ms tls={tls_ms}ms head={head_ms}ms body={}B total={}ms{}",
+        parts.method,
+        parts.uri.path(),
+        status.as_u16(),
+        collected.len(),
+        started.elapsed().as_millis(),
+        if truncated { " 响应体被截断" } else { "" }
+    );
 
     let mut builder = Response::builder().status(head.status);
     for (name, value) in head.headers.iter() {

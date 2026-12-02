@@ -173,67 +173,93 @@ pub fn connector(profile: TlsProfile, alpn: &[&[u8]], verify: bool) -> Result<Ss
 /// BoringSSL 不带任何根证书，`SslConnector::builder` 也不会去读系统存储。
 /// 不装根时握手会停在 `unable to get local issuer certificate`——ECH 明明
 /// 握手成功了，却因为没根而被判成 CertInvalid。
+/// 系统根证书的 DER 缓存。
+///
+/// 原来每次握手都重新枚举 200 多张证书（`CertOpenStore` + `CertEnumCertificatesInStore`
+/// + `X509::from_der`），并发请求时这段能明显拖住握手——日志里每个请求都刷一行
+/// 「已载入 N 张」本身就是信号。证书存储在一次运行期内几乎不变，枚举一次就够。
 #[cfg(windows)]
-fn install_system_roots(builder: &mut SslConnectorBuilder) -> Result<()> {
+fn system_root_der() -> Result<&'static [Vec<u8>]> {
     use std::ffi::c_void;
-    use boring::x509::store::X509StoreBuilder;
-    use boring::x509::X509;
     use windows_sys::Win32::Security::Cryptography::{
         CertCloseStore, CertEnumCertificatesInStore, CertOpenStore, CERT_CONTEXT,
         CERT_STORE_PROV_SYSTEM_W, CERT_SYSTEM_STORE_CURRENT_USER, CERT_SYSTEM_STORE_LOCAL_MACHINE,
     };
 
-    let mut store = X509StoreBuilder::new()?;
-    let mut added = 0usize;
-    let mut skipped = 0usize;
+    static CACHE: std::sync::OnceLock<std::result::Result<Vec<Vec<u8>>, String>> =
+        std::sync::OnceLock::new();
 
-    // 机器级与用户级都读：有的环境（受限账号、CI runner）只有其中一边有根证书。
-    for flags in [CERT_SYSTEM_STORE_LOCAL_MACHINE, CERT_SYSTEM_STORE_CURRENT_USER] {
-        for name in ["ROOT\0", "CA\0"] {
-            let wide: Vec<u16> = name.encode_utf16().collect();
-            let handle = unsafe {
-                CertOpenStore(
-                    CERT_STORE_PROV_SYSTEM_W,
-                    0,
-                    0,
-                    flags,
-                    wide.as_ptr() as *const c_void,
-                )
-            };
-            if handle.is_null() {
-                continue;
-            }
-            let mut current: *const CERT_CONTEXT = std::ptr::null();
-            loop {
-                current = unsafe { CertEnumCertificatesInStore(handle, current) };
-                if current.is_null() {
-                    break;
-                }
-                let context = unsafe { &*current };
-                let der = unsafe {
-                    std::slice::from_raw_parts(
-                        context.pbCertEncoded,
-                        context.cbCertEncoded as usize,
+    let cached = CACHE.get_or_init(|| {
+        let mut ders: Vec<Vec<u8>> = Vec::new();
+        // 机器级与用户级都读：有的环境（受限账号、CI runner）只有其中一边有根证书。
+        for flags in [CERT_SYSTEM_STORE_LOCAL_MACHINE, CERT_SYSTEM_STORE_CURRENT_USER] {
+            for name in ["ROOT\0", "CA\0"] {
+                let wide: Vec<u16> = name.encode_utf16().collect();
+                let handle = unsafe {
+                    CertOpenStore(
+                        CERT_STORE_PROV_SYSTEM_W,
+                        0,
+                        0,
+                        flags,
+                        wide.as_ptr() as *const c_void,
                     )
                 };
-                match X509::from_der(der) {
-                    Ok(cert) => {
-                        if store.add_cert(cert).is_ok() {
-                            added += 1;
-                        } else {
-                            skipped += 1;
-                        }
+                if handle.is_null() {
+                    continue;
+                }
+                let mut current: *const CERT_CONTEXT = std::ptr::null();
+                loop {
+                    current = unsafe { CertEnumCertificatesInStore(handle, current) };
+                    if current.is_null() {
+                        break;
                     }
-                    Err(_) => skipped += 1,
+                    let context = unsafe { &*current };
+                    let der = unsafe {
+                        std::slice::from_raw_parts(
+                            context.pbCertEncoded,
+                            context.cbCertEncoded as usize,
+                        )
+                    };
+                    ders.push(der.to_vec());
+                }
+                unsafe { CertCloseStore(handle, 0) };
+            }
+        }
+        tracing::info!(
+            "[challenge] 已载入 {} 张系统证书作为上游信任锚（本次运行只枚举一次）",
+            ders.len()
+        );
+        if ders.is_empty() {
+            return Err("系统证书存储里没有可用的根证书".to_string());
+        }
+        Ok(ders)
+    });
+
+    match cached {
+        Ok(ders) => Ok(ders.as_slice()),
+        Err(error) => Err(anyhow!("{error}")),
+    }
+}
+
+#[cfg(windows)]
+fn install_system_roots(builder: &mut SslConnectorBuilder) -> Result<()> {
+    use boring::x509::store::X509StoreBuilder;
+    use boring::x509::X509;
+
+    let mut store = X509StoreBuilder::new()?;
+    let mut skipped = 0usize;
+    for der in system_root_der()? {
+        match X509::from_der(der) {
+            Ok(cert) => {
+                if store.add_cert(cert).is_err() {
+                    skipped += 1;
                 }
             }
-            unsafe { CertCloseStore(handle, 0) };
+            Err(_) => skipped += 1,
         }
     }
-
-    tracing::info!("[challenge] 已载入 {added} 张系统证书作为上游信任锚（跳过 {skipped} 张）");
-    if added == 0 {
-        return Err(anyhow!("系统证书存储里没有可用的根证书"));
+    if skipped > 0 {
+        tracing::debug!("[challenge] 跳过 {skipped} 张重复或无法解析的根证书");
     }
     builder.set_verify_cert_store(store.build())?;
     builder.set_verify(SslVerifyMode::PEER);
