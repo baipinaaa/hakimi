@@ -3,7 +3,8 @@
 //! 只有 `advanced.challenge.domains` 里列出的域名会走到这里，其余请求仍然走
 //! `hyper` + `rustls` 那条调好的链路。
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
@@ -11,6 +12,7 @@ use http::{Request, Response};
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use tokio::net::TcpStream;
+use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
 use crate::config::VerifyMode;
@@ -29,6 +31,34 @@ const CHALLENGE_TIMEOUT: Duration = Duration::from_secs(20);
 /// 会把「已经拿到的头」一起丢掉，日志里就只剩一句 `TlsTimeout`，看不出是哪一段
 /// 卡住。分开计时 + 空闲超时才能定位。
 const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 每个 (域名, IP, 模式) 最多留几条连接。
+const POOL_PER_KEY: usize = 2;
+
+/// 全部域名加起来最多留几条连接，防止长时间运行后越攒越多。
+const POOL_MAX_TOTAL: usize = 32;
+
+/// 空闲多久之后不再复用。与 dev-sidecar 的 `ECH_FREE_SOCKET_TIMEOUT` 对齐：
+/// 留太久容易复用到被中间设备静默掐断的半死连接，留 5 秒刚好够同一批并发请求共享。
+const POOL_IDLE: Duration = Duration::from_secs(5);
+
+/// 同时进行 TCP + TLS(ECH) + h2 握手的上限。
+///
+/// dev-sidecar 的 `EchHttpsAgent` 里写着同样的结论：一次几十个请求同时做 ECH 握手
+/// 时，这条网络会丢掉其中约一半的 ClientHello，超时还会被记成「IP 的 ECH 不可用」。
+/// 限到浏览器同级别（8）之后，每批握手都明显更容易成功。
+const HANDSHAKE_LIMIT: usize = 8;
+
+/// 一条可复用的挑战连接。
+struct PooledConn {
+    sender: http2::client::SendRequest<bytes::Bytes>,
+    last_used: Instant,
+}
+
+static POOL: OnceLock<Mutex<HashMap<String, Vec<PooledConn>>>> = OnceLock::new();
+
+/// 新建握手的并发闸门。放在静态里，跨请求共享。
+static HANDSHAKE_SLOTS: Semaphore = Semaphore::const_new(HANDSHAKE_LIMIT);
 
 /// 该域名是否要求走拟真客户端。
 pub fn enabled_for(ctx: &ProxyContext, host: &str) -> bool {
@@ -129,11 +159,84 @@ async fn attempt(
     }
 }
 
-async fn exchange(
+/// 连接池的键：同一域名、同一 IP、同一种 SNI/校验组合才能复用同一条 h2 连接。
+fn connection_key(plan: &ConnectPlan) -> String {
+    format!(
+        "{}|{}|{}|{:?}|{}|{:?}",
+        plan.domain,
+        plan.ip,
+        plan.port,
+        plan.mode,
+        plan.verify != VerifyMode::Off,
+        plan.sni
+    )
+}
+
+fn pool() -> &'static Mutex<HashMap<String, Vec<PooledConn>>> {
+    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 取一条可复用的连接。顺手把过期的那批清掉。
+fn pool_get(key: &str) -> Option<http2::client::SendRequest<bytes::Bytes>> {
+    let now = Instant::now();
+    let mut map = match pool().lock() {
+        Ok(map) => map,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let conns = map.get_mut(key)?;
+    conns.retain(|conn| now.duration_since(conn.last_used) <= POOL_IDLE);
+    let conn = conns.last_mut()?;
+    conn.last_used = now;
+    Some(conn.sender.clone())
+}
+
+/// 回收一条刚建好的连接。
+fn pool_put(key: String, sender: http2::client::SendRequest<bytes::Bytes>) {
+    let now = Instant::now();
+    let mut map = match pool().lock() {
+        Ok(map) => map,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if map.len() >= POOL_MAX_TOTAL {
+        map.retain(|_, conns| {
+            conns.retain(|conn| now.duration_since(conn.last_used) <= POOL_IDLE);
+            !conns.is_empty()
+        });
+        if map.len() >= POOL_MAX_TOTAL {
+            return;
+        }
+    }
+    let conns = map.entry(key).or_default();
+    if conns.len() >= POOL_PER_KEY {
+        conns.remove(0);
+    }
+    conns.push(PooledConn {
+        sender,
+        last_used: now,
+    });
+}
+
+/// 丢掉某个键下的全部连接（复用失败时调用）。
+fn pool_drop(key: &str) {
+    let mut map = match pool().lock() {
+        Ok(map) => map,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    map.remove(key);
+}
+
+/// 建一条新连接，返回 `(sender, tcp_ms, tls_ms)`。
+///
+/// 握手段受 [`HANDSHAKE_SLOTS`] 约束：并发过高时宁可排队，也不要一起把 ClientHello
+/// 打出去然后一起超时。
+async fn open_connection(
     plan: &ConnectPlan,
-    parts: &http::request::Parts,
-    body: &bytes::Bytes,
-) -> Result<Response<ProxyBody>> {
+) -> Result<(http2::client::SendRequest<bytes::Bytes>, u128, u128)> {
+    let _slot = HANDSHAKE_SLOTS
+        .acquire()
+        .await
+        .map_err(|error| anyhow!("获取握手名额失败: {error}"))?;
+
     let started = Instant::now();
     let stream = TcpStream::connect((plan.ip, plan.port))
         .await
@@ -165,8 +268,8 @@ async fn exchange(
     let mut h2_builder = http2::client::Builder::new();
     let _ = h2_builder.settings_order(super::h2::settings_order());
     let _ = h2_builder.headers_pseudo_order(super::h2::pseudo_order());
-    let (mut sender, connection) = h2_builder
-        .handshake(stream)
+    let (sender, connection) = h2_builder
+        .handshake::<_, bytes::Bytes>(stream)
         .await
         .map_err(|error| anyhow!("HTTP/2 握手失败: {error}"))?;
     tokio::spawn(async move {
@@ -175,6 +278,48 @@ async fn exchange(
         }
     });
 
+    tracing::debug!(
+        "[challenge] {} 新建连接 tcp={tcp_ms}ms tls={tls_ms}ms",
+        plan.domain
+    );
+    Ok((sender, tcp_ms, tls_ms))
+}
+
+async fn exchange(
+    plan: &ConnectPlan,
+    parts: &http::request::Parts,
+    body: &bytes::Bytes,
+) -> Result<Response<ProxyBody>> {
+    let key = connection_key(plan);
+    let started = Instant::now();
+
+    // 先试连接池：命中就只发一次请求，不再握手。
+    if let Some(mut sender) = pool_get(&key) {
+        match send_on(&mut sender, parts, body, started, 0, 0, true).await {
+            Ok(response) => return Ok(response),
+            Err(error) => {
+                // GOAWAY、被中间设备掐断、或服务端重置流：这条连接不能再用。
+                pool_drop(&key);
+                tracing::debug!("[challenge] {} 复用连接失效，重建: {error:#}", plan.domain);
+            }
+        }
+    }
+
+    let (mut sender, tcp_ms, tls_ms) = open_connection(plan).await?;
+    pool_put(key, sender.clone());
+    send_on(&mut sender, parts, body, started, tcp_ms, tls_ms, false).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_on(
+    sender: &mut http2::client::SendRequest<bytes::Bytes>,
+    parts: &http::request::Parts,
+    body: &bytes::Bytes,
+    started: Instant,
+    tcp_ms: u128,
+    tls_ms: u128,
+    reused: bool,
+) -> Result<Response<ProxyBody>> {
     let mut request = Request::builder()
         .method(parts.method.clone())
         .uri(&parts.uri)
@@ -223,7 +368,7 @@ async fn exchange(
         }
     }
     tracing::info!(
-        "[challenge] {} {} -> {} tcp={tcp_ms}ms tls={tls_ms}ms head={head_ms}ms body={}B total={}ms{}",
+        "[challenge] {} {} -> {} tcp={tcp_ms}ms tls={tls_ms}ms head={head_ms}ms body={}B total={}ms reused={reused}{}",
         parts.method,
         parts.uri.path(),
         status.as_u16(),
