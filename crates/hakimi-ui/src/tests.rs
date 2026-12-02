@@ -2,7 +2,6 @@ use super::*;
 use crate::model::{is_shipped, SITE_ICONS, TONE_BROKEN, TONE_DEGRADED, TONE_NEUTRAL, TONE_OK};
 use crate::ui_state::{BAD_COLOR, IDLE_COLOR, OK_COLOR, SLOW_COLOR};
 use hakimi_core::config::{DomainRule, GroupConfig, RouteAttempt, RoutePolicy, VerifyMode};
-use hakimi_core::mirror::MirrorStatus;
 use hakimi_core::resolver::EffectiveEndpoint;
 use hakimi_core::strategy::DohSource;
 
@@ -815,22 +814,20 @@ fn engine_tuning_controls_show_defaults_and_follow_the_config() {
 }
 
 /// The caption must name only the scenarios where the engine lands below the
-/// chosen ceiling: below 6 the pill already says everything, and a wrong merge
+/// chosen ceiling: below 8 the pill already says everything, and a wrong merge
 /// condition would either lie or leak an empty line.
 #[test]
 fn the_concurrency_caption_names_only_truncated_scenarios() {
     use crate::view::settings::concurrency_caption;
 
-    for value in [2, 3, 4, 5, 6] {
+    for value in [2, 3, 4, 5, 6, 7, 8] {
         assert!(
             concurrency_caption(value).is_empty(),
             "{value} must stay silent"
         );
     }
-    assert_eq!(concurrency_caption(7), "镜像 6");
-    assert_eq!(concurrency_caption(8), "镜像 6");
-    assert_eq!(concurrency_caption(12), "小文件 8 · 镜像 6");
-    assert_eq!(concurrency_caption(64), "大文件 12 · 小文件 8 · 镜像 6");
+    assert_eq!(concurrency_caption(12), "小文件 8");
+    assert_eq!(concurrency_caption(64), "大文件 12 · 小文件 8");
 }
 
 /// The card must render the shipped relay without the user typing anything:
@@ -877,32 +874,6 @@ fn doh_summary_separates_unprobed_from_failed() {
     assert_eq!(doh_summary(4, 2, 2), ("2/4 可用".to_string(), TONE_NEUTRAL));
     assert_eq!(doh_summary(4, 1, 0), ("0/4 可用".to_string(), TONE_NEUTRAL));
     assert_eq!(doh_summary(0, 0, 0), ("未配置".to_string(), TONE_BROKEN));
-}
-
-/// The source doubles as the switch, so an empty one reads as off rather than
-/// as a mirror list that failed to load.
-#[test]
-fn mirror_summary_treats_an_empty_source_as_off() {
-    assert_eq!(
-        mirror_summary(false, 5, 5),
-        ("已关闭".to_string(), TONE_NEUTRAL)
-    );
-    assert_eq!(
-        mirror_summary(true, 0, 0),
-        ("更新中".to_string(), TONE_NEUTRAL)
-    );
-    assert_eq!(
-        mirror_summary(true, 2, 2),
-        ("2/2 可用".to_string(), TONE_OK)
-    );
-    assert_eq!(
-        mirror_summary(true, 3, 2),
-        ("2/3 可用".to_string(), TONE_DEGRADED)
-    );
-    assert_eq!(
-        mirror_summary(true, 3, 0),
-        ("0/3 可用".to_string(), TONE_BROKEN)
-    );
 }
 
 fn doh_endpoint(name: &str, url: &str) -> EffectiveEndpoint {
@@ -977,44 +948,6 @@ fn doh_rows_format_latency_and_explain_an_empty_config() {
     assert_eq!(none[0].label, "未配置 DoH");
 }
 
-/// An empty source is off, not a broken mirror list. A cooling prefix must read
-/// as degraded with its retry time, and a repeatedly failing one as broken.
-#[test]
-fn mirror_rows_separate_off_updating_and_cooldown() {
-    let off = mirror_entries(false, &[]);
-    assert_eq!(off.len(), 1);
-    assert_eq!(
-        (off[0].value.as_str(), off[0].tone),
-        ("已关闭", TONE_NEUTRAL)
-    );
-    assert_eq!(mirror_entries(true, &[])[0].value, "更新中");
-
-    let status = vec![
-        MirrorStatus {
-            prefix: "https://gh-proxy.com".into(),
-            cooldown_secs: 0,
-            failures: 0,
-        },
-        MirrorStatus {
-            prefix: "https://ghfast.top/".into(),
-            cooldown_secs: 292,
-            failures: 2,
-        },
-        MirrorStatus {
-            prefix: "https://dead.example".into(),
-            cooldown_secs: 900,
-            failures: 3,
-        },
-    ];
-    let rows = mirror_entries(true, &status);
-    assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0].label, "gh-proxy.com");
-    assert_eq!((rows[0].value.as_str(), rows[0].tone), ("可用", TONE_OK));
-    assert_eq!(rows[1].value, "冷却 4:52");
-    assert_eq!(rows[1].tone, TONE_DEGRADED);
-    assert_eq!(rows[2].tone, TONE_BROKEN);
-}
-
 #[test]
 fn adding_a_domain_keeps_the_existing_rows_alive() {
     let mut rows = crate::app_state::with_editor_rows(|| {
@@ -1057,35 +990,6 @@ fn repeated_editor_opens_reach_a_steady_state() {
         after, settled,
         "live signal count kept growing across editor opens ({settled} -> {after}); \
          the per-generation reclaim is not running"
-    );
-}
-
-#[test]
-fn the_mirror_source_falls_back_to_the_default_only_when_absent() {
-    let base = serde_json::to_value(AppConfig::default()).unwrap();
-
-    let mut omitted = base.clone();
-    omitted.as_object_mut().unwrap().remove("advanced");
-    assert_eq!(
-        settings_values(&omitted).mirror_source,
-        hakimi_core::config::DownloadConfig::default().mirror_source,
-        "a missing `advanced` section must not blank the mirror list"
-    );
-
-    let mut switched_off = base.clone();
-    switched_off["advanced"]["download"]["mirrorSource"] = serde_json::json!("");
-    assert_eq!(
-        settings_values(&switched_off).mirror_source,
-        "",
-        "an explicit empty string is the user switching it off"
-    );
-
-    let mut custom = base;
-    custom["advanced"]["download"]["mirrorSource"] =
-        serde_json::json!("https://example.test/mirrors.json");
-    assert_eq!(
-        settings_values(&custom).mirror_source,
-        "https://example.test/mirrors.json"
     );
 }
 

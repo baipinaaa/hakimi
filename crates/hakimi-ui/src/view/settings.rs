@@ -16,7 +16,7 @@ const SECTIONS: [&str; 4] = ["常规", "网络", "下载", "数据与更新"];
 const SECTION_SUBTITLES: [&str; 4] = [
     "管理站点、证书和启动行为",
     "设置监听端口、加密 DNS、中继与远程目录",
-    "GitHub 资产的镜像与并发下载",
+    "GitHub 资产与并发下载",
     "打开数据目录与检查更新",
 ];
 
@@ -660,9 +660,6 @@ pub(crate) fn concurrency_caption(value: i32) -> String {
     if value.min(8) < value {
         parts.push(format!("小文件 {}", value.min(8)));
     }
-    if value.min(6) < value {
-        parts.push(format!("镜像 {}", value.min(6)));
-    }
     parts.join(" · ")
 }
 
@@ -720,9 +717,7 @@ fn threads_row(s: UiSignals, tx: Sender<Action>) -> Element {
 }
 
 fn section_downloads(s: UiSignals, tx: Sender<Action>) -> Element {
-    let mirror_tx = tx.clone();
-    let mirror_toggle_tx = mirror_tx.clone();
-    let enable_tx = tx;
+    let enable_tx = tx.clone();
     Element::col().width_match().child(
         card(
             Element::col()
@@ -738,27 +733,7 @@ fn section_downloads(s: UiSignals, tx: Sender<Action>) -> Element {
                     },
                 ))
                 .child(row_line())
-                .child(threads_row(s, mirror_tx.clone()))
-                .child(row_line())
-                .child(toggle_row(
-                    "GitHub 镜像加速",
-                    "release 资产与源码包走第三方镜像",
-                    signal(String::new()),
-                    s.cfg_download_mirror,
-                    move |_, v| {
-                        let _ = mirror_toggle_tx
-                            .send(Action::SaveBool("advanced.download.mirrorSource".into(), v));
-                    },
-                ))
-                .child(field_row_fill(
-                    &s,
-                    "镜像列表",
-                    "留空则停用",
-                    "advanced.download.mirrorSource",
-                    s.cfg_mirror_source,
-                    "https://…",
-                    mirror_tx,
-                )),
+                .child(threads_row(s, tx)),
         )
         .width_match(),
     )

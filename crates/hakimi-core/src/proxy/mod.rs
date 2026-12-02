@@ -237,14 +237,13 @@ impl ProxyContext {
         resolver: Arc<Resolver>,
         tls: Arc<TlsContext>,
         upstream: Arc<UpstreamPool>,
-        mirrors: Arc<crate::mirror::MirrorList>,
         status_json: Arc<dyn Fn(bool) -> serde_json::Value + Send + Sync>,
         on_stop: Arc<dyn Fn() + Send + Sync>,
         on_pause: Arc<dyn Fn() + Send + Sync>,
         on_resume: Arc<dyn Fn() + Send + Sync>,
     ) -> Arc<Self> {
         let snapshot = config.snapshot();
-        let download = Arc::new(download::DownloadManager::new(&snapshot, mirrors));
+        let download = Arc::new(download::DownloadManager::new(&snapshot));
         Arc::new(Self {
             engine,
             ca,
@@ -401,7 +400,6 @@ fn is_control_endpoint(path: &str) -> bool {
         "/hakimi/pause"
             | "/hakimi/resume"
             | "/hakimi/stop"
-            | "/hakimi/refresh-mirrors"
     )
 }
 
@@ -461,31 +459,6 @@ async fn local_response(req: &Request<Incoming>, ctx: &Arc<ProxyContext>) -> Res
             json_response(value)
         }
         "/hakimi/health" => text_response(StatusCode::OK, "text/plain; charset=utf-8", "ok"),
-        "/hakimi/refresh-mirrors" => {
-            let source = ctx
-                .config
-                .snapshot()
-                .advanced
-                .download
-                .mirror_source
-                .clone();
-            if source.trim().is_empty() {
-                return json_response(
-                    serde_json::json!({"ok": true, "count": 0, "message": "mirror is off"}),
-                );
-            }
-            match ctx.download.mirrors.refresh(&source).await {
-                Ok(count) => json_response(serde_json::json!({
-                    "ok": true,
-                    "count": count,
-                    "mirrors": ctx.download.mirrors.all(),
-                    "usable": ctx.download.mirrors.available(),
-                })),
-                Err(error) => {
-                    json_response(serde_json::json!({"ok": false, "error": format!("{error:#}")}))
-                }
-            }
-        }
         "/hakimi/pause" => {
             // Same semantics as the UI's pause: the runtime restores the
             // system takeover, not just the flag.

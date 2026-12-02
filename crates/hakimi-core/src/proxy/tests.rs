@@ -707,7 +707,6 @@ fn every_control_endpoint_is_listed() {
         "/hakimi/pause",
         "/hakimi/resume",
         "/hakimi/stop",
-        "/hakimi/refresh-mirrors",
     ] {
         assert!(
             super::is_control_endpoint(path),

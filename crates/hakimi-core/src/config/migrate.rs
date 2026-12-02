@@ -129,9 +129,9 @@ fn migrate_download_chunk_default(config: &mut AppConfig) -> bool {
     )
 }
 
-/// The old default of 6 predates the tiered engine: mirror 6, small direct 8,
-/// large direct 12. A file still carrying 6 adopts the new ceiling; any other
-/// count is a deliberate choice.
+/// The old default of 6 predates the tiered engine: small direct 8, large
+/// direct 12. A file still carrying 6 adopts the new ceiling; any other count
+/// is a deliberate choice.
 fn migrate_download_segments_default(config: &mut AppConfig) -> bool {
     let current = DownloadConfig::default().segments;
     fold_default(&mut config.advanced.download.segments, &6, &current)

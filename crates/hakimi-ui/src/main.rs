@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use hakimi_core::config::{
     AppConfig, DomainRule, DownloadConfig, GroupConfig, RouteAttempt, RoutePolicy,
-    DEFAULT_MIRROR_SOURCE,
 };
 use hakimi_core::instance::{InstanceLock, InstanceLockError};
 use hakimi_core::runtime::HakimiRuntime;
@@ -43,8 +42,8 @@ pub(crate) use model::build_snapshot;
 pub(crate) use model::icon_key_for;
 pub(crate) use model::{
     build_sites, doh_entries, doh_summary, finish_snapshot, format_route,
-    mirror_entries, mirror_summary, normalize_domain_host, parse_route, route_from_preset,
-    route_preset_index, text, DohObservation, NetStatus, SiteData, SweepState,
+    normalize_domain_host, parse_route, route_from_preset, route_preset_index, text,
+    DohObservation, NetStatus, SiteData, SweepState,
 };
 #[cfg(test)]
 pub(crate) use ui_state::SettlePhase;
@@ -229,8 +228,6 @@ pub(crate) struct SettingsValues {
     pub doh_fallback: String,
     pub catalog_ip: String,
     pub catalog_doh: String,
-    pub mirror_source: String,
-    pub download_mirror: bool,
     pub download_enabled: bool,
     pub download_segments: String,
     pub prewarm_concurrency: String,
@@ -265,11 +262,6 @@ pub(crate) fn settings_values(config: &Value) -> SettingsValues {
         .get("advanced")
         .and_then(|advanced| advanced.get("download"));
     let download_defaults = DownloadConfig::default();
-    let mirror_source = match download.and_then(|download| download.get("mirrorSource")) {
-        Some(Value::String(source)) => source.clone(),
-        Some(_) => String::new(),
-        None => download_defaults.mirror_source.clone(),
-    };
     let download_enabled = download
         .and_then(|download| download.get("enabled"))
         .and_then(Value::as_bool)
@@ -317,8 +309,6 @@ pub(crate) fn settings_values(config: &Value) -> SettingsValues {
         doh_fallback: field("doh", "fallback"),
         catalog_ip: catalog("ip"),
         catalog_doh: catalog("doh"),
-        download_mirror: !mirror_source.trim().is_empty(),
-        mirror_source,
         download_enabled,
         download_segments: download_segments.to_string(),
         prewarm_concurrency: prewarm_concurrency.to_string(),
@@ -378,9 +368,6 @@ fn apply_setting_string(runtime: &HakimiRuntime, key: &str, value: &str) -> Opti
             "doh.fallback" => config.doh.fallback = value.to_string(),
             "catalogs.ip" => config.catalogs.ip = value.to_string(),
             "catalogs.doh" => config.catalogs.doh = value.to_string(),
-            "advanced.download.mirrorSource" => {
-                config.advanced.download.mirror_source = value.to_string()
-            }
             "advanced.download.segments" => {
                 let segments: usize = value
                     .trim()
@@ -437,9 +424,6 @@ fn apply_setting_string(runtime: &HakimiRuntime, key: &str, value: &str) -> Opti
         }
         Ok(())
     });
-    if result.is_ok() && key == "advanced.download.mirrorSource" {
-        runtime.request_mirror_refresh();
-    }
     if result.is_ok() && key == "advanced.http1Hosts" {
         if let Err(error) = runtime.update_config(runtime.config().snapshot().as_ref().clone()) {
             return Some(format!("{error:#}"));
@@ -454,13 +438,6 @@ fn apply_setting_string(runtime: &HakimiRuntime, key: &str, value: &str) -> Opti
 fn apply_setting_bool(runtime: &HakimiRuntime, key: &str, value: bool) -> Option<String> {
     let result = runtime.config().mutate(|config| {
         match key {
-            "advanced.download.mirrorSource" => {
-                config.advanced.download.mirror_source = if value {
-                    DEFAULT_MIRROR_SOURCE.to_string()
-                } else {
-                    String::new()
-                };
-            }
             "advanced.download.enabled" => {
                 config.advanced.download.enabled = value;
             }
@@ -494,9 +471,6 @@ fn apply_setting_bool(runtime: &HakimiRuntime, key: &str, value: bool) -> Option
         }
         Ok(())
     });
-    if result.is_ok() && key == "advanced.download.mirrorSource" {
-        runtime.request_mirror_refresh();
-    }
     match result {
         Ok(_) => None,
         Err(error) => Some(format!("{error:#}")),
@@ -724,7 +698,7 @@ const UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const WINDOW_WIDTH: i32 = 760;
 const WINDOW_HEIGHT: i32 = 600;
 
-fn network_status(runtime: &HakimiRuntime, settings: &SettingsValues) -> NetStatus {
+fn network_status(runtime: &HakimiRuntime) -> NetStatus {
     let resolver = runtime.resolver();
     let endpoints = resolver.effective_endpoints();
     let health = resolver.health_snapshot();
@@ -745,23 +719,10 @@ fn network_status(runtime: &HakimiRuntime, settings: &SettingsValues) -> NetStat
         .collect();
     let doh_rows = doh_entries(endpoints.as_ref(), &observations);
 
-    let mirrors = runtime.mirrors();
-    let status = mirrors.status();
-    let enabled = !settings.mirror_source.trim().is_empty();
-    let (mirror, mirror_tone) = mirror_summary(
-        enabled,
-        status.len(),
-        status.iter().filter(|row| row.cooldown_secs == 0).count(),
-    );
-    let mirror_rows = mirror_entries(enabled, &status);
-
     NetStatus {
         doh,
         doh_tone,
-        mirror,
-        mirror_tone,
         doh_entries: doh_rows,
-        mirror_entries: mirror_rows,
     }
 }
 
@@ -862,7 +823,7 @@ fn refresh_snapshot(ctx: &AppContext) -> app_state::UiSnapshot {
     };
 
     let (sites, subtitle) = finish_snapshot(raw_sites, selected, running, starting, Some(phase));
-    let net = network_status(runtime, &settings);
+    let net = network_status(runtime);
     let (mut visible, hidden_sites): (Vec<SiteData>, Vec<SiteData>) =
         sites.into_iter().partition(|site| !site.hidden);
     for (index, site) in visible.iter_mut().enumerate() {
@@ -884,10 +845,7 @@ fn refresh_snapshot(ctx: &AppContext) -> app_state::UiSnapshot {
         settings,
         net_doh: net.doh,
         net_doh_tone: net.doh_tone,
-        net_mirror: net.mirror,
-        net_mirror_tone: net.mirror_tone,
         doh_rows: net.doh_entries,
-        mirror_rows: net.mirror_entries,
     }
 }
 
@@ -985,13 +943,8 @@ impl Ui {
         set_bool(s.running, snap.running);
         set_str(s.stat_doh, snap.net_doh);
         set_i32(s.stat_doh_tone, snap.net_doh_tone);
-        set_str(s.stat_mirror, snap.net_mirror);
-        set_i32(s.stat_mirror_tone, snap.net_mirror_tone);
         if s.doh_rows.get() != snap.doh_rows {
             s.doh_rows.set(snap.doh_rows);
-        }
-        if s.mirror_rows.get() != snap.mirror_rows {
-            s.mirror_rows.set(snap.mirror_rows);
         }
 
         // Settings fields are rewritten only when the configuration actually
@@ -1011,7 +964,6 @@ impl Ui {
         assign_str(s.cfg_doh_fallback, &st.doh_fallback);
         assign_str(s.cfg_catalog_ip, &st.catalog_ip);
         assign_str(s.cfg_catalog_doh, &st.catalog_doh);
-        assign_str(s.cfg_mirror_source, &st.mirror_source);
         let segments: i32 = st.download_segments.parse().unwrap_or(2);
         if config_changed && s.cfg_download_segments.get() != segments {
             s.cfg_download_segments.set(segments);
@@ -1024,9 +976,6 @@ impl Ui {
         assign_str(s.cfg_relay_listen, &st.relay_listen);
         assign_str(s.cfg_relay_target, &st.relay_target);
         assign_str(s.cfg_http1_hosts, &st.http1_hosts);
-        if s.cfg_download_mirror.get() != st.download_mirror {
-            s.cfg_download_mirror.set(st.download_mirror);
-        }
         if s.cfg_download_enabled.get() != st.download_enabled {
             s.cfg_download_enabled.set(st.download_enabled);
         }
@@ -1103,14 +1052,8 @@ impl Ui {
         if !s.doh_rows.get().is_empty() {
             s.doh_rows.set(Vec::new());
         }
-        if !s.mirror_rows.get().is_empty() {
-            s.mirror_rows.set(Vec::new());
-        }
         if s.doh_open.get() {
             s.doh_open.set(false);
-        }
-        if s.mirror_open.get() {
-            s.mirror_open.set(false);
         }
         self.sync_root();
 

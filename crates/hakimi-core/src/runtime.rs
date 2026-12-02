@@ -204,10 +204,6 @@ pub struct HakimiRuntime {
     status: Arc<StatusStore>,
     engine: Arc<DecisionEngine>,
     upstream: Arc<UpstreamPool>,
-    mirrors: Arc<crate::mirror::MirrorList>,
-    /// Wakes the mirror refresh task when the configured source changes, so a
-    /// newly enabled/custom list is fetched now instead of up to six hours later.
-    mirror_refresh: Arc<tokio::sync::Notify>,
     system_proxy: Arc<SystemProxyManager>,
     status_provider: Arc<StatusProvider>,
     proxy_running: Arc<AtomicBool>,
@@ -336,9 +332,6 @@ impl HakimiRuntime {
         // 挑战域名白名单要在第一个探测之前就位：探测走的是 `Prober` trait，
         // 那一层拿不到配置。
         crate::ip_tester::install_challenge_config(config.snapshot().advanced.challenge.clone());
-        let mirrors = Arc::new(crate::mirror::MirrorList::load(Some(
-            paths.mirror_list_file(),
-        )));
         let system_proxy = Arc::new(SystemProxyManager::new(paths.system_proxy_state_file()));
         let started_at = now();
         let proxy_running = Arc::new(AtomicBool::new(false));
@@ -373,8 +366,6 @@ impl HakimiRuntime {
             status,
             engine,
             upstream,
-            mirrors,
-            mirror_refresh: Arc::new(tokio::sync::Notify::new()),
             system_proxy,
             status_provider,
             proxy_running,
@@ -563,7 +554,6 @@ impl HakimiRuntime {
                 self.resolver.clone(),
                 self.tls.clone(),
                 self.upstream.clone(),
-                self.mirrors.clone(),
                 status_json,
                 on_stop,
                 on_pause,
@@ -1087,38 +1077,11 @@ impl HakimiRuntime {
             .clone()
     }
 
-    /// The download mirror list, for status output and manual refresh.
-    pub fn mirrors(&self) -> &Arc<crate::mirror::MirrorList> {
-        &self.mirrors
-    }
-
-    /// Fetch the remote mirror list. An empty source means mirroring is off.
-    pub async fn refresh_mirrors(&self) -> Result<usize> {
-        let source = self
-            .config
-            .snapshot()
-            .advanced
-            .download
-            .mirror_source
-            .clone();
-        if source.trim().is_empty() {
-            return Ok(0);
-        }
-        self.mirrors.refresh(&source).await
-    }
-
     /// Push the configured host list into the pool so an edit applies to the
     /// next request instead of the next restart.
     fn apply_http1_hosts(&self) {
         let hosts = self.config.snapshot().advanced.http1_hosts.clone();
         self.upstream.set_http1_hosts(&hosts);
-    }
-
-    /// Wake the background mirror refresh task. Hosts that mutate the config
-    /// through [`ConfigManager`] (instead of [`Self::update_config`]) call this
-    /// after a source change so the new list is fetched now.
-    pub fn request_mirror_refresh(&self) {
-        self.mirror_refresh.notify_one();
     }
 
     pub async fn refresh_catalogs(&self, force: bool) -> Vec<Result<RefreshReport>> {
@@ -1228,10 +1191,6 @@ impl HakimiRuntime {
         if !sections.is_empty() {
             tracing::info!(sections = ?sections, "configuration updated");
         }
-        // A new source (or the first enable) must take effect now, not after
-        // the six-hour refresh tick.
-        let mirror_source_changed =
-            current.advanced.download.mirror_source != config.advanced.download.mirror_source;
         let http1_hosts_changed = current.advanced.http1_hosts != config.advanced.http1_hosts;
         // A pooled socket carries the verification mode it was opened with.
         // Switching a rule to `real` must not keep serving requests over a
@@ -1243,9 +1202,6 @@ impl HakimiRuntime {
         if result.is_ok() {
             crate::ip_tester::install_challenge_config(challenge_config);
             self.engine.clear_route_rejections();
-            if mirror_source_changed {
-                self.mirror_refresh.notify_one();
-            }
             if http1_hosts_changed {
                 // Apply an edited host list to the running pool: the list is
                 // the user's own, so an edit should not need a restart.
@@ -1418,36 +1374,6 @@ impl HakimiRuntime {
             }
         });
 
-        // Mirror list: once at startup, then every six hours. Sites go offline
-        // routinely and the list expires before the binary does, so this runs in
-        // the background and never blocks startup.
-        let runtime = self.clone();
-        let refresh = self.mirror_refresh.clone();
-        let mut receiver = shutdown.subscribe();
-        self.spawn(async move {
-            tokio::select! {
-                _ = receiver.changed() => return,
-                _ = tokio::time::sleep(Duration::from_millis(500)) => {}
-            }
-            loop {
-                // The fetch can sit on a stalled source for its full HTTP
-                // timeout; shutdown must not queue behind it.
-                let refreshed = tokio::select! {
-                    _ = receiver.changed() => break,
-                    refreshed = runtime.refresh_mirrors() => refreshed,
-                };
-                match refreshed {
-                    Ok(0) => {}
-                    Ok(count) => tracing::info!(mirrors = count, "mirror list refreshed"),
-                    Err(error) => tracing::warn!(error = %error, "mirror list refresh failed"),
-                }
-                tokio::select! {
-                    _ = receiver.changed() => break,
-                    _ = refresh.notified() => {}
-                    _ = tokio::time::sleep(Duration::from_secs(6 * 3600)) => {}
-                }
-            }
-        });
 
         // Re-probe IPs that failed recently so a temporary block does not bury
         // a working address under its failure score forever.
@@ -2218,56 +2144,6 @@ mod status_snapshot_tests {
         assert!(
             !tried.contains_key("offone.test"),
             "a disabled site must not be warmed after a restart"
-        );
-    }
-
-    /// Stop must not queue behind a background fetch that ignores the
-    /// shutdown signal. The mirror refresh holds its HTTP timeout for ten
-    /// seconds against a stalled source, and stop() gives each task two
-    /// seconds before detaching it anyway — waiting bought nothing but a
-    /// two-second shutdown stall.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn stop_returns_while_a_background_fetch_is_stuck() {
-        let dir = tempfile::tempdir().unwrap();
-        // A mirror source that accepts the connection and never answers: the
-        // first refresh stays in flight until the client's ten-second timeout.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let stalled = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let mut held = Vec::new();
-            while let Ok((stream, _)) = listener.accept().await {
-                held.push(stream);
-            }
-        });
-        let runtime = HakimiRuntime::new(Some(dir.path().to_path_buf())).unwrap();
-        runtime
-            .config
-            .mutate(|config| {
-                // Off means no port to bind and no OS proxy to touch.
-                config.proxy.mode = ProxyMode::Off;
-                // Everything else that reaches for the network in the
-                // background stays off, so only the mirror fetch can be in
-                // flight when stop() runs.
-                config.groups.clear();
-                config.catalogs.ip.clear();
-                config.catalogs.ip_mirrors.clear();
-                config.catalogs.doh.clear();
-                config.catalogs.doh_mirrors.clear();
-                config.advanced.download.mirror_source = format!("http://{stalled}/mirrors.json");
-                Ok(())
-            })
-            .unwrap();
-        runtime.start_without_takeover().await.unwrap();
-        // The mirror task sleeps 500 ms before its first refresh; by now the
-        // fetch is parked on the stalled socket.
-        tokio::time::sleep(Duration::from_millis(900)).await;
-
-        let started = Instant::now();
-        runtime.stop().await.unwrap();
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < Duration::from_millis(1500),
-            "stop() must not wait for the stuck mirror refresh, took {elapsed:?}"
         );
     }
 

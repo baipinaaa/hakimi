@@ -40,8 +40,6 @@ const STREAM_CHUNK: u64 = 0;
 /// The shared counter starts after [`STREAM_CHUNK`] so no other worker can
 /// claim the streaming chunk out from under the stream.
 const NEXT_AFTER_STREAM_CHUNK: u64 = STREAM_CHUNK + 1;
-/// Mirror hosts reject bursts of range requests: ghfast answers 429 at 8+
-const MIRROR_SEGMENT_CAP: usize = 6;
 /// Direct downloads below the tier line share this cap
 const DIRECT_SEGMENT_CAP: usize = 8;
 /// Large direct downloads scale to this
@@ -57,16 +55,14 @@ pub struct DownloadManager {
     slots: Arc<Semaphore>,
     active: Arc<AtomicUsize>,
     finished: Arc<AtomicU64>,
-    pub(crate) mirrors: Arc<crate::mirror::MirrorList>,
 }
 
 impl DownloadManager {
-    pub(crate) fn new(config: &AppConfig, mirrors: Arc<crate::mirror::MirrorList>) -> Self {
+    pub(crate) fn new(config: &AppConfig) -> Self {
         Self {
             slots: Arc::new(Semaphore::new(config.advanced.download.max_conns.max(4))),
             active: Arc::new(AtomicUsize::new(0)),
             finished: Arc::new(AtomicU64::new(0)),
-            mirrors,
         }
     }
 
@@ -103,8 +99,8 @@ fn headers_eligible(
         .then_some(len)
 }
 
-/// Response-header gate shared by [`segment_eligible`] and the mirror
-/// failover: a body can only be sliced when it is a plain 200 with a usable
+/// Response-header gate for [`segment_eligible`]: a body can only be
+/// sliced when it is a plain 200 with a usable
 /// Content-Length, advertised byte ranges and no content encoding. Returns
 /// the body length when the response qualifies.
 pub(crate) fn response_eligible<B>(response: &http::Response<B>) -> Option<u64> {
@@ -178,8 +174,8 @@ pub(crate) fn credential_headers(base: &HeaderMap) -> HeaderMap {
 }
 
 /// Headers for the range requests that fill the later chunks. The base is the
-/// browser's request with credentials already stripped when the response came
-/// from a mirror, so a third party never sees the GitHub session.
+/// browser's request reduced to the credential headers a private download
+/// still needs, so unrelated cookies never reach the range requests.
 fn range_request_headers(base: &HeaderMap, response: &HeaderMap) -> HeaderMap {
     let mut headers = credential_headers(base);
     headers.insert(header::ACCEPT, HeaderValue::from_static("*/*"));
@@ -270,118 +266,6 @@ pub(crate) fn github_artifact_entry(uri: &Uri) -> bool {
     uri.path().contains("/artifacts/")
 }
 
-/// The narrow subset that may go through a mirror: release assets and source
-/// archives. Avatars, raw files and other page resources stay direct.
-///
-/// Unsigned entry points only. GitHub 302s an asset to a signed storage host;
-/// handing that URL to a third party both leaks the credential and fails after
-/// the host swap, so matching stops at github.com.
-pub(crate) fn mirror_candidate(uri: &Uri) -> bool {
-    // runs on every request, so no allocation here
-    let Some(host) = uri.host() else {
-        return false;
-    };
-    let host = crate::domain::bare_host(host).trim_end_matches('.');
-    if host.eq_ignore_ascii_case("codeload.github.com") {
-        return true;
-    }
-    if !host.eq_ignore_ascii_case("github.com") {
-        return false;
-    }
-    // /{owner}/{repo}/releases/download/… or /{owner}/{repo}/archive/…
-    // matching on segments, not substrings: a blob path such as
-    // /owner/repo/blob/main/archive/x.md is a web page and must stay direct
-    let mut segments = uri.path().split('/').filter(|segment| !segment.is_empty());
-    let (Some(_owner), Some(_repo), Some(kind)) =
-        (segments.next(), segments.next(), segments.next())
-    else {
-        return false;
-    };
-    match kind {
-        // releases/latest/download is the shorthand form of the same asset
-        "releases" => matches!(segments.next(), Some("download" | "latest")),
-        "archive" => true,
-        _ => false,
-    }
-}
-
-/// Signed URLs are never rewritten: the signature is the credential, and it
-/// stops working under a different host
-pub(crate) fn signed_url(uri: &Uri) -> bool {
-    let Some(query) = uri.query() else {
-        return false;
-    };
-    query.split('&').any(|pair| {
-        let key = pair
-            .split('=')
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        matches!(
-            key.as_str(),
-            "sig"
-                | "signature"
-                | "policy"
-                | "key-pair-id"
-                | "token"
-                | "access_token"
-                | "jwt"
-                | "api_key"
-                | "apikey"
-                | "auth"
-                | "code"
-                | "credential"
-                | "password"
-        ) || key.starts_with("x-amz-")
-            || key.starts_with("x-goog-")
-    })
-}
-
-/// Rewrites a matching download to `{prefix}/{original url}`. The browser does
-/// not notice, and the segment engine works against the mirror directly.
-///
-/// The candidates come back in list order and the caller walks them one by one:
-/// a mirror that fails is cooled down and the next one is tried before giving
-/// up on speed-up altogether.
-pub(crate) struct MirrorPlan {
-    origin: String,
-    pub(crate) candidates: Vec<String>,
-}
-
-impl MirrorPlan {
-    pub(crate) fn rewrite(&self, prefix: &str) -> Option<Uri> {
-        format!("{prefix}/{}", self.origin).parse().ok()
-    }
-}
-
-pub(crate) fn mirror_origins(
-    download: &crate::config::DownloadConfig,
-    mirrors: &crate::mirror::MirrorList,
-    method: &Method,
-    uri: &Uri,
-) -> Option<MirrorPlan> {
-    // a retry has to resend an empty body, so only bodyless methods qualify
-    if *method != Method::GET && *method != Method::HEAD {
-        return None;
-    }
-    // `enabled` only gates segmentation; the mirror has its own switch, the
-    // source URL, so a user can keep one and drop the other
-    if download.mirror_source.trim().is_empty() || !mirror_candidate(uri) || signed_url(uri) {
-        return None;
-    }
-    let candidates = mirrors.available();
-    if candidates.is_empty() {
-        return None;
-    }
-    let origin = format!(
-        "{}://{}{}",
-        uri.scheme_str()?,
-        uri.authority()?.as_str(),
-        uri.path_and_query()?
-    );
-    Some(MirrorPlan { origin, candidates })
-}
-
 pub(crate) fn segment_eligible(
     ctx: &super::ProxyContext,
     rule_uri: &Uri,
@@ -408,17 +292,13 @@ pub(crate) fn segment_eligible(
 
 /// Chunk size, chunk count and connection count for one download.
 ///
-/// The config value is a ceiling: mirror downloads stay at 6, direct ones
-/// tier at 8 below the size line and 12 above
+/// The config value is a ceiling: 8 below the size line and 12 above
 fn plan_download(
     total_len: u64,
     cfg_segments: usize,
     cfg_chunk_bytes: u64,
-    mirrored: bool,
 ) -> (u64, u64, usize) {
-    let cap = if mirrored {
-        MIRROR_SEGMENT_CAP
-    } else if total_len >= SEGMENT_TIER_BYTES {
+    let cap = if total_len >= SEGMENT_TIER_BYTES {
         DIRECT_SEGMENT_MAX
     } else {
         DIRECT_SEGMENT_CAP
@@ -453,7 +333,7 @@ struct Shared {
     uri: Uri,
     pool: Arc<super::UpstreamPool>,
     slots: Arc<Semaphore>,
-    /// Base headers for segment requests (never the mirror's credentials)
+    /// Base headers for segment requests
     headers: HeaderMap,
     chunks_total: u64,
     chunk_len: u64,
@@ -513,7 +393,7 @@ fn truncate(value: &str, max: usize) -> &str {
     }
 }
 
-/// Read the body of a non-206 reply; a mirror explains itself there.
+/// Read the body of a non-206 reply; the origin explains itself there.
 /// The timeout matters: a server that sends headers and then stalls the body
 /// must not wedge a segment worker forever.
 async fn error_body_text(body: Incoming, timeout: Duration) -> String {
@@ -1075,15 +955,13 @@ async fn probe_range(
 
 /// Whether the origin honours byte ranges, probed with `bytes=0-0`.
 ///
-/// `mirror` is the prefix the verdict is remembered under. `None` is a direct
-/// origin: its answer is not reused, because the next download may land on a
-/// different edge of the same host.
+/// The verdict is not reused: the next download may land on a different edge
+/// of the same host.
 async fn probe_range_support(
     ctx: &super::ProxyContext,
     uri: &Uri,
     range_headers: &HeaderMap,
     response: &UpstreamResponse,
-    mirror: Option<&str>,
 ) -> bool {
     let total_len = response
         .headers()
@@ -1109,15 +987,11 @@ async fn probe_range_support(
         Err(_) => Err("timed out".to_string()),
     };
     let elapsed = started.elapsed().as_millis() as u64;
-    if let Some(prefix) = mirror {
-        ctx.download.mirrors.note_range(prefix, result.is_ok());
-    }
     match result {
         Ok(()) => true,
         Err(reason) => {
             tracing::info!(
                 host = %host,
-                mirror = mirror.unwrap_or("direct"),
                 elapsed_ms = elapsed,
                 reason = %reason,
                 "range probe failed"
@@ -1127,51 +1001,11 @@ async fn probe_range_support(
     }
 }
 
-/// Whether `prefix` honours byte ranges, probing and remembering it when the
-/// answer is not cached. The probe result is shared through the mirror list,
-/// so one download pays for it and the rest reuse the judgement.
-pub(crate) async fn mirror_range_ok(
-    ctx: &super::ProxyContext,
-    uri: &Uri,
-    range_headers: &HeaderMap,
-    response: &UpstreamResponse,
-    prefix: &str,
-) -> bool {
-    if let Some(supported) = ctx.download.mirrors.range_supported(prefix) {
-        return supported;
-    }
-    probe_range_support(ctx, uri, range_headers, response, Some(prefix)).await
-}
-
-/// The mirror candidates to try when the serving mirror does not honour byte
-/// ranges: everything after it in list order that is not cooling down. A
-/// direct download (no mirror) returns an empty list — the original response
-/// already streams from the origin.
-pub(crate) fn mirrors_after(serving: Option<&str>, candidates: Vec<String>) -> Vec<String> {
-    let Some(prefix) = serving else {
-        return Vec::new();
-    };
-    match candidates.iter().position(|entry| entry == prefix) {
-        Some(index) => candidates[index + 1..].to_vec(),
-        None => candidates
-            .into_iter()
-            .filter(|entry| entry != prefix)
-            .collect(),
-    }
-}
-
-/// Headers for the range probe of a fresh mirror response.
-pub(crate) fn probe_headers(base: &HeaderMap, response: &UpstreamResponse) -> HeaderMap {
-    range_request_headers(base, response.headers())
-}
-
 pub(crate) async fn segment(
     ctx: &super::ProxyContext,
     uri: Uri,
     response: UpstreamResponse,
-    mirrored: bool,
     base_headers: &HeaderMap,
-    mirror_prefix: Option<&str>,
 ) -> Response<ProxyBody> {
     let config = ctx.config.snapshot();
     let download = &config.advanced.download;
@@ -1190,12 +1024,11 @@ pub(crate) async fn segment(
     // chunks that can never arrive — pinning `download.active` — while the
     // browser is handed an empty body. Anything unsuitable for slicing is
     // served as the single stream it already is.
-    let prefix = mirror_prefix.unwrap_or_default();
     let sliceable = total_len > 0
         && response.status() == StatusCode::OK
         && !content_encoded(response.headers());
     let (chunk_len, chunks_total, segments) =
-        plan_download(total_len, download.segments, download.chunk_bytes, mirrored);
+        plan_download(total_len, download.segments, download.chunk_bytes);
     if !sliceable || chunks_total < 2 {
         tracing::info!(
             host = uri.host().unwrap_or(""),
@@ -1213,9 +1046,7 @@ pub(crate) async fn segment(
             ProxyBody::upstream(body, uri, StatusCode::OK, ctx.upstream.clone()),
         );
     }
-    let ranges_ok = if mirrored {
-        !prefix.is_empty() && mirror_range_ok(ctx, &uri, &range_headers, &response, prefix).await
-    } else {
+    let ranges_ok = {
         // `Accept-Ranges` is only an advertisement: a server (or a proxy
         // in front of it) can answer a range request with the whole body,
         // and the first such reply aborted the download after chunk 0 was
@@ -1231,11 +1062,7 @@ pub(crate) async fn segment(
     if !ranges_ok {
         tracing::info!(
             host = uri.host().unwrap_or(""),
-            reason = if mirrored {
-                "the mirror does not support ranges"
-            } else {
-                "the origin did not honour a range probe"
-            },
+            reason = "the origin did not honour a range probe",
             "falling back to a single stream"
         );
         let (mut parts, body) = response.into_parts();
@@ -1367,9 +1194,9 @@ impl hyper::body::Body for SegmentedBody {
 mod tests {
     use super::{
         candidate_uri, claim, content_encoded, credential_headers, expected_chunk_len,
-        github_artifact_entry, headers_eligible, host_header, mirror_candidate, mirror_origins,
+        github_artifact_entry, headers_eligible, host_header,
         parse_content_range, plan_download, range_request_headers, response_eligible,
-        response_eligible_from, run_merger, signed_url, Shared, Source, Worker, MIB,
+        response_eligible_from, run_merger, Shared, Source, Worker, MIB,
         NEXT_AFTER_STREAM_CHUNK,
     };
     use crate::cache::{CacheManager, LastGoodEntry};
@@ -1377,7 +1204,6 @@ mod tests {
     use crate::config::{ConfigManager, DomainRule, DownloadConfig, GroupConfig, RoutePolicy, VerifyMode};
     use crate::decision::DecisionEngine;
     use crate::ip_tester::TlsContext;
-    use crate::mirror::{MirrorList, BUILTIN_MIRRORS};
     use crate::paths::Paths;
     use crate::resolver::{DohResolution, EchOutcome, IpResolver};
     use crate::status::StatusStore;
@@ -1399,40 +1225,10 @@ mod tests {
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::{mpsc, watch, Semaphore};
 
-    fn builtin_mirrors() -> MirrorList {
-        MirrorList::load(None)
-    }
-
     fn release() -> Uri {
         "https://github.com/o/r/releases/download/v1/a.zip"
             .parse()
             .unwrap()
-    }
-
-    #[test]
-    fn the_plan_embeds_the_origin_url_behind_every_prefix() {
-        let config = DownloadConfig::default();
-        let mirrors = builtin_mirrors();
-        let plan = mirror_origins(&config, &mirrors, &Method::GET, &release()).unwrap();
-        assert_eq!(plan.candidates, BUILTIN_MIRRORS.to_vec());
-
-        let rewritten = plan.rewrite(&plan.candidates[0]).unwrap();
-        assert_eq!(rewritten.host(), Some("gh-proxy.com"));
-        let path = rewritten.path().to_string();
-        assert!(
-            path.starts_with("/https://github.com/o/r/releases/download/v1/a.zip"),
-            "mirror path must embed the origin url: {path}"
-        );
-        assert_eq!(rewritten.scheme_str(), Some("https"));
-
-        let avatar: Uri = "https://avatars.githubusercontent.com/u/1".parse().unwrap();
-        assert!(mirror_origins(&config, &mirrors, &Method::GET, &avatar).is_none());
-        let raw: Uri = "https://raw.githubusercontent.com/o/r/main/x"
-            .parse()
-            .unwrap();
-        assert!(mirror_origins(&config, &mirrors, &Method::GET, &raw).is_none());
-        let page: Uri = "https://github.com/owner/repo".parse().unwrap();
-        assert!(mirror_origins(&config, &mirrors, &Method::GET, &page).is_none());
     }
 
     /// The shared header gate floor dropped to 256 KiB: the route experiment
@@ -1463,52 +1259,6 @@ mod tests {
             None,
             "a caller raising the floor must still be honoured"
         );
-    }
-
-    #[test]
-    fn only_bodyless_methods_get_a_plan() {
-        let config = DownloadConfig::default();
-        let mirrors = builtin_mirrors();
-        assert!(mirror_origins(&config, &mirrors, &Method::GET, &release()).is_some());
-        assert!(mirror_origins(&config, &mirrors, &Method::HEAD, &release()).is_some());
-        assert!(
-            mirror_origins(&config, &mirrors, &Method::POST, &release()).is_none(),
-            "a request with a body cannot be re-sent, so it never reaches a mirror"
-        );
-    }
-
-    #[test]
-    fn signed_urls_never_reach_a_third_party_mirror() {
-        let config = DownloadConfig::default();
-        let mirrors = builtin_mirrors();
-        // this is where GitHub 302s to the signed storage host
-        let signed: Uri = "https://github.com/o/r/releases/download/v1/a.zip?se=1&sig=abc"
-            .parse()
-            .unwrap();
-        assert!(mirror_candidate(&signed));
-        assert!(signed_url(&signed));
-        assert!(mirror_origins(&config, &mirrors, &Method::GET, &signed).is_none());
-
-        let hf: Uri = "https://cdn-lfs.huggingface.co/x?X-Amz-Signature=1"
-            .parse()
-            .unwrap();
-        assert!(signed_url(&hf));
-        let cloudfront: Uri = "https://cas-bridge.xethub.hf.co/x?Policy=p&Key-Pair-Id=k"
-            .parse()
-            .unwrap();
-        assert!(signed_url(&cloudfront));
-        assert!(!signed_url(&release()));
-
-        // GitHub's private entry points use these instead of `sig`.
-        for key in ["token", "access_token", "jwt", "code"] {
-            let uri: Uri = format!("https://github.com/o/r/archive/main.zip?{key}=secret")
-                .parse()
-                .unwrap();
-            assert!(
-                signed_url(&uri),
-                "a `{key}` query must never be embedded in a mirror URL"
-            );
-        }
     }
 
     #[test]
@@ -1565,7 +1315,7 @@ mod tests {
     }
 
     #[test]
-    fn range_headers_drop_mirror_credentials_and_pin_the_validator() {
+    fn range_headers_drop_unrelated_credentials_and_pin_the_validator() {
         let mut base = HeaderMap::new();
         base.insert(header::USER_AGENT, HeaderValue::from_static("browser"));
         base.insert(header::COOKIE, HeaderValue::from_static("session=1"));
@@ -1580,111 +1330,11 @@ mod tests {
         assert_eq!(headers.get(header::IF_RANGE).unwrap(), "\"v1\"");
         assert!(headers.get(header::RANGE).is_none());
 
-        // A mirrored response's base had its credentials removed upstream.
+        // A base that already lost its credentials stays credential-free.
         let stripped = HeaderMap::new();
         let headers = range_request_headers(&stripped, &response);
         assert!(headers.get(header::COOKIE).is_none());
         assert!(headers.get(header::AUTHORIZATION).is_none());
-    }
-
-    #[test]
-    fn an_empty_source_disables_the_mirror_entirely() {
-        let mirrors = builtin_mirrors();
-        let off = DownloadConfig {
-            mirror_source: String::new(),
-            ..DownloadConfig::default()
-        };
-        assert!(mirror_origins(&off, &mirrors, &Method::GET, &release()).is_none());
-
-        // turning segmentation off must not turn the mirror off with it
-        let no_segments = DownloadConfig {
-            enabled: false,
-            ..DownloadConfig::default()
-        };
-        assert!(mirror_origins(&no_segments, &mirrors, &Method::GET, &release()).is_some());
-    }
-
-    #[test]
-    fn the_failover_tail_skips_the_serving_mirror() {
-        use super::mirrors_after;
-        let list = vec![
-            "https://a.example".to_string(),
-            "https://b.example".to_string(),
-            "https://c.example".to_string(),
-        ];
-        // The serving mirror is the first candidate: the tail is the rest.
-        assert_eq!(
-            mirrors_after(Some("https://a.example"), list.clone()),
-            vec!["https://b.example", "https://c.example"]
-        );
-        // A serving mirror that dropped out of the list still excludes itself,
-        // and an unknown mirror leaves every other candidate reachable.
-        assert_eq!(mirrors_after(Some("https://z.example"), list.clone()), list);
-        // A direct download has no mirror to fail over to.
-        assert_eq!(mirrors_after(None, list), Vec::<String>::new());
-    }
-
-    #[test]
-    fn a_failing_mirror_falls_through_to_the_next_one() {
-        let config = DownloadConfig::default();
-        let mirrors = builtin_mirrors();
-        mirrors.cool_down(BUILTIN_MIRRORS[0]);
-        let plan = mirror_origins(&config, &mirrors, &Method::GET, &release()).unwrap();
-        assert_eq!(
-            plan.candidates[0], BUILTIN_MIRRORS[1],
-            "the next mirror takes over"
-        );
-        let rewritten = plan.rewrite(&plan.candidates[0]).unwrap();
-        assert_eq!(
-            rewritten.host(),
-            Some("ghfast.top"),
-            "the rewrite must point at the second mirror"
-        );
-
-        for mirror in BUILTIN_MIRRORS {
-            mirrors.cool_down(mirror);
-        }
-        assert!(
-            mirror_origins(&config, &mirrors, &Method::GET, &release()).is_none(),
-            "with every mirror cooling down the request stays direct"
-        );
-    }
-
-    #[test]
-    fn mirror_candidate_is_narrower_than_segment_rules() {
-        let codeload: Uri = "https://codeload.github.com/o/r/zip/1".parse().unwrap();
-        let dl: Uri = "https://github.com/o/r/releases/download/v1/x"
-            .parse()
-            .unwrap();
-        let latest: Uri = "https://github.com/o/r/releases/latest/download/x"
-            .parse()
-            .unwrap();
-        let archive: Uri = "https://github.com/o/r/archive/refs/tags/v1.zip"
-            .parse()
-            .unwrap();
-        assert!(mirror_candidate(&codeload));
-        assert!(mirror_candidate(&dl));
-        assert!(mirror_candidate(&latest));
-        assert!(mirror_candidate(&archive));
-
-        // a web page whose path happens to contain the same words stays direct
-        let blob: Uri = "https://github.com/o/r/blob/main/archive/notes.md"
-            .parse()
-            .unwrap();
-        assert!(!mirror_candidate(&blob), "a blob page is not a download");
-        let nested: Uri = "https://github.com/o/r/blob/main/docs/releases/download/x.md"
-            .parse()
-            .unwrap();
-        assert!(!mirror_candidate(&nested));
-        let repo_page: Uri = "https://github.com/o/r".parse().unwrap();
-        assert!(!mirror_candidate(&repo_page));
-
-        let avatar: Uri = "https://avatars.githubusercontent.com/u/1".parse().unwrap();
-        assert!(!mirror_candidate(&avatar));
-        assert!(
-            candidate_uri(&avatar),
-            "segment rules stay wide for direct mode"
-        );
     }
 
     #[test]
@@ -1711,8 +1361,7 @@ mod tests {
         );
     }
 
-    /// The mirror failover hands its candidate straight to `segment()`; a
-    /// response that cannot be sliced must be rejected there, or the download
+    /// `segment()` must reject a response it cannot slice, or the download
     /// would end up empty while the merger waits for chunks that never come.
     #[test]
     fn response_eligible_requires_a_sliceable_body() {
@@ -1739,8 +1388,8 @@ mod tests {
             };
         let ok = build(StatusCode::OK, Some("1048576"), Some("bytes"), "");
         assert_eq!(response_eligible(&ok), Some(1048576));
-        // A mirror that answers without Content-Length (or with a redirect or
-        // a content encoding) must never reach the segmented path.
+        // A reply without Content-Length (or with a redirect or a content
+        // encoding) must never reach the segmented path.
         assert_eq!(
             response_eligible(&build(StatusCode::OK, None, Some("bytes"), "")),
             None
@@ -1852,50 +1501,21 @@ mod tests {
         assert_eq!(expected_chunk_len(0, chunks_total, chunk_len, total), 2);
     }
 
-    /// Every branch is a shape the route experiment actually measured: 8
-    /// connections won near the floor, 12 won on large direct downloads, and
-    /// ghfast refused 8+ connections outright while serving 6 at record pace.
-    #[test]
-    fn the_plan_tiers_by_size_and_mirror() {
-        let plan = plan_download(2 * MIB, 12, 512 * 1024, false);
-        assert_eq!(plan, (256 * 1024, 8, 8));
-
-        let plan = plan_download(13_065_800, 12, 512 * 1024, false);
-        assert_eq!(plan, (512 * 1024, 25, 12));
-
-        let plan = plan_download(13_065_800, 12, 512 * 1024, true);
-        assert_eq!(plan, (512 * 1024, 25, 6));
-
-        let plan = plan_download(7 * MIB, 12, 512 * 1024, false);
-        assert_eq!(plan, (458_752, 16, 8));
-
-        let plan = plan_download(MIB, 12, 512 * 1024, false);
-        assert_eq!(plan, (256 * 1024, 4, 4));
-
-        // below two chunk floors the split degenerates to one chunk: the
-        // caller must skip the probe and stream instead
-        let plan = plan_download(256 * 1024, 12, 512 * 1024, false);
-        assert_eq!(plan, (256 * 1024, 1, 1));
-
-        let plan = plan_download(300 * 1024, 12, 512 * 1024, false);
-        assert_eq!(plan, (256 * 1024, 2, 2));
-    }
-
     /// The config value is a ceiling, not a promise: a user-pinned 4 is
     /// honoured, an explicit chunk size wins over the auto-shrink floor, and
     /// a count of one folds to the parallelism floor.
     #[test]
     fn the_config_value_is_a_ceiling_not_a_promise() {
-        let plan = plan_download(13_065_800, 4, 512 * 1024, true);
+        let plan = plan_download(13_065_800, 4, 512 * 1024);
         assert_eq!(plan, (512 * 1024, 25, 4));
 
-        let plan = plan_download(13_065_800, 12, 128 * 1024, false);
+        let plan = plan_download(13_065_800, 12, 128 * 1024);
         assert_eq!(plan, (128 * 1024, 100, 12));
 
-        let plan = plan_download(13_065_800, 1, 512 * 1024, false);
+        let plan = plan_download(13_065_800, 1, 512 * 1024);
         assert_eq!(plan, (512 * 1024, 25, 2));
 
-        let plan = plan_download(1024 * MIB, 12, 512 * 1024, false);
+        let plan = plan_download(1024 * MIB, 12, 512 * 1024);
         assert_eq!(plan, (512 * 1024, 2048, 12));
     }
 

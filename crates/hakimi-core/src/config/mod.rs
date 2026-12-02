@@ -32,9 +32,6 @@ pub const DEFAULT_CATALOG_IP: &str = "https://gitee.com/mom09/hakimi/raw/master/
 /// 只有用户手动把 `catalogs.doh` 填回来时才会生效。
 pub const DEFAULT_CATALOG_DOH: &str = "https://gitee.com/mom09/hakimi/raw/master/doh.json";
 
-/// Default source of the download mirror list, shared by every build.
-pub const DEFAULT_MIRROR_SOURCE: &str = "https://gitee.com/mom09/hakimi/raw/master/mirrors.json";
-
 /// Default source of the per-connection throttling list, shared by every build.
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -334,10 +331,6 @@ pub struct DownloadConfig {
     /// Values below 4 are raised to 4 when the manager is built, and the cap is
     /// fixed for the lifetime of a running proxy.
     pub max_conns: usize,
-    /// Remote JSON listing the mirror prefixes. Empty disables mirroring;
-    /// a failed fetch falls back to the last good cache, then the built-in one.
-    /// See [`crate::mirror`]
-    pub mirror_source: String,
 }
 
 impl Default for DownloadConfig {
@@ -347,8 +340,8 @@ impl Default for DownloadConfig {
             // below two chunk floors a split degenerates to one stream, so the
             // floor keeps the range probe off files that cannot be split
             min_size_bytes: 512 * 1024,
-            // The engine tiers this ceiling by route and size: mirrors stay at
-            // 6, small direct downloads at 8, large direct ones reach 12
+            // The engine tiers this ceiling by size: small direct downloads
+            // stay at 8, large direct ones reach 12
             segments: 12,
             // Each chunk is one HTTP request. At 128 KiB a 10 MB asset paid
             // ~80 round trips, so on a 300–450 ms link the request latency
@@ -358,7 +351,6 @@ impl Default for DownloadConfig {
             chunk_bytes: 512 * 1024,
             stall_timeout_secs: 20,
             max_conns: 32,
-            mirror_source: DEFAULT_MIRROR_SOURCE.to_string(),
         }
     }
 }
@@ -1284,12 +1276,6 @@ impl AppConfig {
                 normalize_hostname(candidate)
                     .with_context(|| format!("invalid fake SNI candidate `{candidate}`"))?;
             }
-        }
-        if !self.advanced.download.mirror_source.trim().is_empty() {
-            validate_catalog_url(
-                &self.advanced.download.mirror_source,
-                "advanced.download.mirrorSource",
-            )?;
         }
         // Wide enough for existing hand-edited configs, narrow enough that a
         // typo cannot allocate an enormous semaphore or overflow the 32-bit

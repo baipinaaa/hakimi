@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{bail, Context, Result};
 use hakimi_core::config::{EchSource, RouteAttempt, RoutePolicy, VerifyMode};
 use hakimi_core::domain::{host_from_url, normalize_hostname, DomainPattern};
-use hakimi_core::mirror::MirrorStatus;
 use hakimi_core::resolver::EffectiveEndpoint;
 use serde_json::Value;
 
@@ -331,15 +330,12 @@ pub(crate) struct NetEntry {
     pub(crate) tone: i32,
 }
 
-/// The two rows of the sidebar status card plus their address details.
+/// The DoH row of the sidebar status card plus its address details.
 #[derive(Clone, PartialEq)]
 pub(crate) struct NetStatus {
     pub(crate) doh: String,
     pub(crate) doh_tone: i32,
-    pub(crate) mirror: String,
-    pub(crate) mirror_tone: i32,
     pub(crate) doh_entries: Vec<NetEntry>,
-    pub(crate) mirror_entries: Vec<NetEntry>,
 }
 
 fn short(text: String) -> String {
@@ -409,58 +405,6 @@ pub(crate) fn doh_entries(
         .collect()
 }
 
-/// The empty source is a switch, not a broken mirror list.
-pub(crate) fn mirror_entries(enabled: bool, status: &[MirrorStatus]) -> Vec<NetEntry> {
-    if !enabled {
-        return vec![NetEntry {
-            key: "disabled".into(),
-            label: "镜像未开启".into(),
-            detail: "在设置中填写目录来源后启用".into(),
-            value: "已关闭".into(),
-            tone: TONE_NEUTRAL,
-        }];
-    }
-    if status.is_empty() {
-        return vec![NetEntry {
-            key: "fetching".into(),
-            label: "镜像列表".into(),
-            detail: "正在获取远程目录".into(),
-            value: "更新中".into(),
-            tone: TONE_NEUTRAL,
-        }];
-    }
-    status
-        .iter()
-        .map(|row| {
-            let (value, tone) = if row.cooldown_secs == 0 {
-                ("可用".to_string(), TONE_OK)
-            } else {
-                (
-                    format!(
-                        "冷却 {}:{:02}",
-                        row.cooldown_secs / 60,
-                        row.cooldown_secs % 60
-                    ),
-                    if row.failures >= 3 {
-                        TONE_BROKEN
-                    } else {
-                        TONE_DEGRADED
-                    },
-                )
-            };
-            NetEntry {
-                key: row.prefix.clone(),
-                label: host_from_url(&row.prefix)
-                    .unwrap_or(&row.prefix)
-                    .to_string(),
-                detail: short(row.prefix.clone()),
-                value,
-                tone,
-            }
-        })
-        .collect()
-}
-
 /// DoH endpoints as `healthy/total 可用`. An endpoint nobody has observed yet
 /// is neither a pass nor a failure, so a partially observed resolver stays
 /// neutral instead of flashing red the moment the window opens.
@@ -479,25 +423,6 @@ pub(crate) fn doh_summary(total: usize, observed: usize, healthy: usize) -> (Str
     if healthy == total {
         (value, TONE_OK)
     } else if healthy == 0 {
-        (value, TONE_BROKEN)
-    } else {
-        (value, TONE_DEGRADED)
-    }
-}
-
-/// Mirror prefixes as `usable/total 可用`. The source doubles as the switch:
-/// an empty `mirrorSource` means the feature is off, not broken.
-pub(crate) fn mirror_summary(enabled: bool, total: usize, usable: usize) -> (String, i32) {
-    if !enabled {
-        return ("已关闭".into(), TONE_NEUTRAL);
-    }
-    if total == 0 {
-        return ("更新中".into(), TONE_NEUTRAL);
-    }
-    let value = format!("{usable}/{total} 可用");
-    if usable == total {
-        (value, TONE_OK)
-    } else if usable == 0 {
         (value, TONE_BROKEN)
     } else {
         (value, TONE_DEGRADED)

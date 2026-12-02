@@ -228,10 +228,8 @@ fn overview_card(s: UiSignals) -> Element {
             Role::Danger
         }
     });
-    // The two status rows expand independently: each toggle flips only its
-    // own signal, so both detail lists can be open at the same time.
+    // The DoH row expands on its own: the toggle flips only its own signal.
     let doh_open = s.doh_open;
-    let mirror_open = s.mirror_open;
     card(
         Element::col()
             .width_match()
@@ -257,9 +255,6 @@ fn overview_card(s: UiSignals) -> Element {
             .child(status_row("DoH", s.stat_doh, s.stat_doh_tone, s.doh_open, move |_| {
                 let opening = !doh_open.get();
                 doh_open.set(opening);
-                if opening {
-                    mirror_open.set(false);
-                }
             }))
             .child(
                 Element::col()
@@ -267,21 +262,6 @@ fn overview_card(s: UiSignals) -> Element {
                     .visible_signal(s.doh_open)
                     .child(Element::leaf().height(1).bg(theme::BORDER_CARD_LINE))
                     .child(net_rows(s.doh_rows)),
-            )
-            .child(Element::leaf().height(1).bg(theme::BORDER_CARD_LINE))
-            .child(status_row("镜像", s.stat_mirror, s.stat_mirror_tone, s.mirror_open, move |_| {
-                let opening = !mirror_open.get();
-                mirror_open.set(opening);
-                if opening {
-                    doh_open.set(false);
-                }
-            }))
-            .child(
-                Element::col()
-                    .width_match()
-                    .visible_signal(s.mirror_open)
-                    .child(Element::leaf().height(1).bg(theme::BORDER_CARD_LINE))
-                    .child(net_rows(s.mirror_rows)),
             ),
     )
 }

@@ -446,96 +446,32 @@ async fn forward_with_uri(
     } else {
         None
     };
-    // One lazy snapshot, shared by both lookups; other requests never take it.
-    let mut config = None;
-    let plan = if super::download::mirror_candidate(&rule_uri) {
-        let config = config.get_or_insert_with(|| ctx.config.snapshot());
-        super::download::mirror_origins(
-            &config.advanced.download,
-            &ctx.download.mirrors,
-            &parts.method,
-            &rule_uri,
-        )
+    // The segment base needs just the handful of credential headers, so keep
+    // that small subset instead of deep-cloning the whole browser HeaderMap on
+    // every request — and only when the request can be segmented at all.
+    let direct_headers = if segment_candidate {
+        super::download::credential_headers(&parts.headers)
     } else {
-        None
-    };
-    let mirrored = plan.is_some();
-    // Keep the browser's headers for the direct retry and for the range
-    // requests of a direct download: a private codeload archive needs its
-    // cookies on every chunk. A mirror never sees them.
-    let (direct_headers, mirror_headers) = if mirrored {
-        let direct_headers = parts.headers.clone();
-        super::third_party::strip_request_credentials(&mut parts.headers);
-        // The mirrored path never reads `parts.headers` again, so the mirror
-        // copy moves instead of cloning the whole map a second time.
-        (direct_headers, std::mem::take(&mut parts.headers))
-    } else {
-        // No mirror runs on this request, and the direct retry below is only
-        // reachable from the mirrored branch. The segment base needs just the
-        // handful of credential headers, so keep that small subset instead of
-        // deep-cloning the whole browser HeaderMap on every request — and
-        // only when the request can be segmented at all.
-        (
-            if segment_candidate {
-                super::download::credential_headers(&parts.headers)
-            } else {
-                HeaderMap::new()
-            },
-            HeaderMap::new(),
-        )
+        HeaderMap::new()
     };
 
     let mut response_uri;
     let mut response;
-    let mut served_by_mirror = false;
     let mut served_by_third_party = false;
-    let mut mirror_prefix: Option<String> = None;
     let method = parts.method.clone();
     // Kept for the range-probe failover: the next candidate needs a rewrite.
-    let mut mirror_plan: Option<super::download::MirrorPlan> = None;
-    if let Some(plan) = plan {
-        mirror_plan = Some(plan);
-        match try_mirrors(
-            ctx,
-            &mirror_plan.as_ref().unwrap(),
-            &method,
-            &mirror_headers,
-            upgrade_requested,
-        )
+    parts.uri = rule_uri.clone();
+    // Keep a cheap `Uri` handle for the response body's error logger. Cloning
+    // the parsed URI shares its `Bytes`; allocating a fresh host String per
+    // response is not necessary on this hot path.
+    response_uri = rule_uri.clone();
+    parts.version = http::Version::HTTP_11;
+    let upstream_request = Request::from_parts(parts, Either::Left(body) as UpstreamBody);
+    response = ctx
+        .upstream
+        .send_with_uri(upstream_request, upgrade_requested, &response_uri)
         .await
-        {
-            Some((mirrored_response, uri, prefix)) => {
-                tracing::debug!(mirror = %prefix, path = %rule_uri.path(), "served through a mirror");
-                response = mirrored_response;
-                response_uri = uri;
-                served_by_mirror = true;
-                served_by_third_party = true;
-                mirror_prefix = Some(prefix);
-            }
-            None => {
-                tracing::info!(
-                    path = %rule_uri.path(),
-                    "every mirror failed, serving direct"
-                );
-                response =
-                    send_once(ctx, &method, &direct_headers, &rule_uri, upgrade_requested).await?;
-                response_uri = rule_uri.clone();
-            }
-        }
-    } else {
-        parts.uri = rule_uri.clone();
-        // Keep a cheap `Uri` handle for the response body's error logger. Cloning
-        // the parsed URI shares its `Bytes`; allocating a fresh host String per
-        // response is not necessary on this hot path.
-        response_uri = rule_uri.clone();
-        parts.version = http::Version::HTTP_11;
-        let upstream_request = Request::from_parts(parts, Either::Left(body) as UpstreamBody);
-        response = ctx
-            .upstream
-            .send_with_uri(upstream_request, upgrade_requested, &response_uri)
-            .await
-            .map_err(|error| format!("upstream request to {host}:{port} failed: {error}"))?;
-    }
+        .map_err(|error| format!("upstream request to {host}:{port} failed: {error}"))?;
 
     // GitHub answers an Actions artifact download with a 302 to a short-lived
     // signed Azure Blob URL. The PAC has no rule for the storage host, so the
@@ -544,7 +480,7 @@ async fn forward_with_uri(
     // failure the original 302 is returned untouched and the browser keeps
     // today's direct path.
     let mut artifact_headers: Option<HeaderMap> = None;
-    if artifact_entry && !served_by_mirror {
+    if artifact_entry {
         if let Some((followed, target, download_headers)) = follow_github_artifact_redirect(
             ctx,
             &method,
@@ -604,218 +540,21 @@ async fn forward_with_uri(
     }
 
     if super::download::segment_eligible(ctx, &rule_uri, is_get, has_range, &response) {
-        let base_headers = if served_by_mirror {
-            &mirror_headers
-        } else if let Some(headers) = artifact_headers.as_ref() {
+        let base_headers = if let Some(headers) = artifact_headers.as_ref() {
             // The storage host never sees the GitHub session; its range
             // requests replay only the sanitized redirect headers.
             headers
         } else {
             &direct_headers
         };
-        // The serving mirror gets one range probe (3s, remembered for 10
-        // minutes). When it fails, the remaining candidates are tried with a
-        // full mirror request each; only when none qualifies does the already
-        // streaming response serve as a single stream.
-        if served_by_mirror && !mirror_prefix.as_deref().unwrap_or_default().is_empty() {
-            let range_ok = super::download::mirror_range_ok(
-                ctx,
-                &response_uri,
-                &super::download::probe_headers(base_headers, &response),
-                &response,
-                mirror_prefix.as_deref().unwrap_or_default(),
-            )
-            .await;
-            if !range_ok {
-                let tail = super::download::mirrors_after(
-                    mirror_prefix.as_deref(),
-                    ctx.download.mirrors.available(),
-                );
-                // Every candidate below gets its own send and probe budget, so
-                // a long list could stall the browser far past
-                // MIRROR_TOTAL_BUDGET (it was only enforced inside
-                // `try_mirrors`). One shared deadline restores the invariant.
-                let deadline = tokio::time::Instant::now() + MIRROR_TOTAL_BUDGET;
-                for prefix in tail {
-                    let Some(uri) = mirror_plan.as_ref().and_then(|plan| plan.rewrite(&prefix))
-                    else {
-                        continue;
-                    };
-                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                    if remaining.is_zero() {
-                        tracing::info!(
-                            path = %rule_uri.path(),
-                            "mirror failover budget spent; serving the origin response"
-                        );
-                        break;
-                    }
-                    let attempt = tokio::time::timeout(
-                        MIRROR_BUDGET.min(remaining),
-                        send_once(ctx, &method, &mirror_headers, &uri, upgrade_requested),
-                    )
-                    .await;
-                    let response = match attempt {
-                        Ok(Ok(response)) if !mirror_failed(response.status()) => {
-                            ctx.download.mirrors.note_success(&prefix);
-                            response
-                        }
-                        Ok(Ok(response)) => {
-                            if mirror_blame(response.status()) {
-                                ctx.download.mirrors.cool_down(&prefix);
-                            }
-                            tracing::info!(
-                                status = %response.status(),
-                                mirror = %prefix,
-                                "mirror refused the download"
-                            );
-                            continue;
-                        }
-                        Ok(Err(error)) => {
-                            ctx.download.mirrors.cool_down(&prefix);
-                            tracing::info!(error = %error, mirror = %prefix, "mirror request failed");
-                            continue;
-                        }
-                        Err(_) => {
-                            ctx.download.mirrors.cool_down(&prefix);
-                            tracing::info!(mirror = %prefix, "mirror did not answer in time");
-                            continue;
-                        }
-                    };
-                    // This candidate replaces a response that did pass
-                    // `segment_eligible`, so it has to pass the same header
-                    // gate: a redirect, an encoded body or a missing
-                    // Content-Length would reach `segment()` with nothing to
-                    // slice — an empty file plus a merger that waits forever
-                    // for chunks that can never arrive.
-                    if super::download::response_eligible(&response).is_none() {
-                        tracing::info!(
-                            status = %response.status(),
-                            mirror = %prefix,
-                            "mirror response cannot be segmented, trying the next mirror"
-                        );
-                        continue;
-                    }
-                    if deadline.saturating_duration_since(tokio::time::Instant::now())
-                        < super::download::RANGE_PROBE_TIMEOUT
-                    {
-                        // Not enough budget left to prove the candidate honours
-                        // ranges; keep the browser moving instead.
-                        break;
-                    }
-                    if super::download::mirror_range_ok(
-                        ctx,
-                        &uri,
-                        &super::download::probe_headers(base_headers, &response),
-                        &response,
-                        &prefix,
-                    )
-                    .await
-                    {
-                        tracing::info!(mirror = %prefix, "mirror takes over the segmented download");
-                        let mut response = response;
-                        super::third_party::strip_response_cookies(response.headers_mut());
-                        return Ok(super::download::segment(
-                            ctx,
-                            uri,
-                            response,
-                            true,
-                            base_headers,
-                            Some(&prefix),
-                        )
-                        .await);
-                    }
-                }
-                tracing::info!(
-                    path = %rule_uri.path(),
-                    "no mirror supports ranges, serving the first response as a single stream"
-                );
-            }
-        }
-        return Ok(super::download::segment(
-            ctx,
-            response_uri,
-            response,
-            served_by_mirror,
-            base_headers,
-            mirror_prefix.as_deref(),
-        )
-        .await);
+        return Ok(super::download::segment(ctx, response_uri, response, base_headers).await);
     }
 
     Ok(into_proxy_response(response, response_uri, ctx))
 }
 
-/// First-byte budget for one mirror. A hung mirror must not hold the download
-/// for the global header timeout.
-const MIRROR_BUDGET: Duration = Duration::from_secs(8);
-/// A list with many dead mirrors must not stall the browser for minutes.
-const MIRROR_TOTAL_BUDGET: Duration = Duration::from_secs(10);
-
-/// Walks the candidate prefixes in order. A failing mirror is cooled down and the
-/// next one is tried; `None` means none of them worked.
-async fn try_mirrors(
-    ctx: &ProxyContext,
-    plan: &super::download::MirrorPlan,
-    method: &Method,
-    headers: &HeaderMap,
-    upgrade_requested: bool,
-) -> Option<(Response<UpstreamResponseBody>, Uri, String)> {
-    let deadline = Instant::now() + MIRROR_TOTAL_BUDGET;
-    for prefix in &plan.candidates {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            tracing::info!("mirror budget exhausted, serving direct");
-            break;
-        }
-        let Some(uri) = plan.rewrite(prefix) else {
-            continue;
-        };
-        let attempt = tokio::time::timeout(
-            MIRROR_BUDGET.min(remaining),
-            send_once(ctx, method, headers, &uri, upgrade_requested),
-        )
-        .await;
-        match attempt {
-            Ok(Ok(response)) if !mirror_failed(response.status()) => {
-                ctx.download.mirrors.note_success(prefix);
-                return Some((response, uri, prefix.clone()));
-            }
-            Ok(Ok(response)) => {
-                if mirror_blame(response.status()) {
-                    ctx.download.mirrors.cool_down(prefix);
-                }
-                tracing::info!(
-                    status = %response.status(),
-                    mirror = %prefix,
-                    "mirror refused the download"
-                );
-            }
-            Ok(Err(error)) => {
-                ctx.download.mirrors.cool_down(prefix);
-                tracing::info!(error = %error, mirror = %prefix, "mirror request failed");
-            }
-            Err(_) => {
-                ctx.download.mirrors.cool_down(prefix);
-                tracing::info!(mirror = %prefix, "mirror did not answer in time");
-            }
-        }
-    }
-    None
-}
-
-fn mirror_failed(status: StatusCode) -> bool {
-    status.is_client_error() || status.is_server_error()
-}
-
-/// Whether the mirror itself is at fault. A 404 or 410 on a valid release URL
-/// means the file is gone, so cooling the mirror would punish it for a dead link
-/// and, over a few of them, switch the whole list off.
-fn mirror_blame(status: StatusCode) -> bool {
-    status != StatusCode::NOT_FOUND && status != StatusCode::GONE
-}
-
-/// Sends a bodyless request to `uri`; mirror attempts and the direct retry are
-/// both bodyless, so nothing has to be buffered.
+/// Sends a bodyless request to `uri`; the redirect hop and the direct retry
+/// are both bodyless, so nothing has to be buffered.
 async fn send_once(
     ctx: &ProxyContext,
     method: &Method,

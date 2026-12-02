@@ -22,7 +22,6 @@ use crate::catalog::CatalogManager;
 use crate::config::{ConfigManager, DomainRule, GroupConfig, RoutePolicy, VerifyMode};
 use crate::decision::DecisionEngine;
 use crate::ip_tester::TlsContext;
-use crate::mirror::MirrorList;
 use crate::paths::Paths;
 use crate::resolver::Resolver;
 use crate::status::StatusStore;
@@ -207,8 +206,8 @@ async fn serve_one(
     Ok(())
 }
 
-/// Proxy context wired so `github.com` routes to the loopback origin and the
-/// mirror path stays off (direct segmentation is the subject here).
+/// Proxy context wired so `github.com` routes to the loopback origin, so the
+/// segmentation path is the subject here.
 fn build_context(dir: &Path) -> Arc<ProxyContext> {
     let paths = Paths::new(dir);
     paths.ensure().unwrap();
@@ -217,7 +216,6 @@ fn build_context(dir: &Path) -> Arc<ProxyContext> {
         .mutate(|config| {
             config.groups.clear();
             config.proxy.takeover = false;
-            config.advanced.download.mirror_source.clear();
             config.advanced.download.segments = 4;
             config.advanced.download.chunk_bytes = CHUNK_BYTES;
             config.advanced.download.min_size_bytes = 1024 * 1024;
@@ -268,7 +266,6 @@ fn build_context(dir: &Path) -> Arc<ProxyContext> {
         resolver,
         tls,
         upstream,
-        Arc::new(MirrorList::load(None)),
         Arc::new(|_every| json!({"app": "hakimi", "test": true})),
         Arc::new(|| {}),
         Arc::new(|| {}),
