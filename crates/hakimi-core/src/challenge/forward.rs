@@ -197,12 +197,14 @@ fn pool_put(key: String, sender: http2::client::SendRequest<bytes::Bytes>) {
         Ok(map) => map,
         Err(poisoned) => poisoned.into_inner(),
     };
-    if map.len() >= POOL_MAX_TOTAL {
+    // 先按「连接总数」判断，超了就把过期的全清掉再看一次；还超就直接不存
+    // （这条连接照常可用，只是不回收）。
+    if map.values().map(Vec::len).sum::<usize>() >= POOL_MAX_TOTAL {
         map.retain(|_, conns| {
             conns.retain(|conn| now.duration_since(conn.last_used) <= POOL_IDLE);
             !conns.is_empty()
         });
-        if map.len() >= POOL_MAX_TOTAL {
+        if map.values().map(Vec::len).sum::<usize>() >= POOL_MAX_TOTAL {
             return;
         }
     }
