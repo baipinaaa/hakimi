@@ -26,6 +26,11 @@ on:
         description: "Android 版本，例如 0.3.3"
         required: true
         type: string
+      targets:
+        description: "构建目标：windows = 只出 Windows 产物（默认，最快）；all = 三平台"
+        required: false
+        default: "windows"
+        type: string
 
 permissions:
   contents: read
@@ -182,6 +187,8 @@ jobs:
   macos:
     name: macOS arm64
     needs: prepare
+    # 本 fork 只保 Windows 桌面壳，macOS / Android 默认跳过；要全量构建才传 targets=all。
+    if: needs.prepare.outputs.is_release != 'true' && inputs.targets != 'windows'
     # 正式发布只出 Windows；macOS 只在 dry-run 里编译验证。
     if: needs.prepare.outputs.is_release != 'true'
     runs-on: macos-latest
@@ -238,6 +245,7 @@ jobs:
   android:
     name: Android arm64 + armv7
     needs: prepare
+    if: needs.prepare.outputs.is_release != 'true' && inputs.targets != 'windows'
     # 正式发布只出 Windows；Android 正式签名需要 keystore secrets，dry-run 不校验。
     if: needs.prepare.outputs.is_release != 'true'
     runs-on: ubuntu-24.04
