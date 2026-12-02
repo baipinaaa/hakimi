@@ -65,7 +65,10 @@ async fn probe_chrome(
     .await
     .map_err(|error| ConnectError::Tls(error.to_string()))?;
     let alpn = stream.ssl().selected_alpn_protocol().map(Vec::from);
-    Ok(ProbeSuccess { latency_ms: started.elapsed().as_millis() as u64, alpn })
+    Ok(ProbeSuccess {
+        latency_ms: started.elapsed().as_millis() as u64,
+        alpn,
+    })
 }
 
 /// Ceiling for the TCP leg when the caller already applies its own deadline.
@@ -142,17 +145,8 @@ impl TlsContext {
         ech: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<ProbeSuccess, ConnectError> {
-        self.probe_with_verify(
-            ip,
-            port,
-            domain,
-            mode,
-            sni,
-            ech,
-            VerifyMode::Real,
-            timeout,
-        )
-        .await
+        self.probe_with_verify(ip, port, domain, mode, sni, ech, VerifyMode::Real, timeout)
+            .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -324,16 +318,8 @@ impl TlsContext {
         ech: Option<&[u8]>,
         http1_only: bool,
     ) -> Result<tokio_rustls::client::TlsStream<TcpStream>, ConnectError> {
-        self.handshake_with_verify(
-            tcp,
-            domain,
-            mode,
-            sni,
-            ech,
-            VerifyMode::Real,
-            http1_only,
-        )
-        .await
+        self.handshake_with_verify(tcp, domain, mode, sni, ech, VerifyMode::Real, http1_only)
+            .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -560,9 +546,13 @@ impl ServerCertVerifier for RealDomainVerifier {
         ) {
             Ok(verified) => Ok(verified),
             Err(error) => match &self.alt {
-                Some(alt) => self
-                    .inner
-                    .verify_server_cert(end_entity, intermediates, alt, ocsp_response, now),
+                Some(alt) => self.inner.verify_server_cert(
+                    end_entity,
+                    intermediates,
+                    alt,
+                    ocsp_response,
+                    now,
+                ),
                 None => Err(error),
             },
         }
@@ -930,9 +920,7 @@ mod tests {
         leaf_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         let leaf_key = KeyPair::generate().unwrap();
-        let leaf = leaf_params
-            .signed_by(&leaf_key, &ca_cert, &ca_key)
-            .unwrap();
+        let leaf = leaf_params.signed_by(&leaf_key, &ca_cert, &ca_key).unwrap();
 
         let root_file = tempfile::NamedTempFile::new().unwrap();
         root_file
@@ -941,9 +929,7 @@ mod tests {
             .unwrap();
         std::env::set_var("HAKIMI_EXTRA_ROOT_CA", root_file.path());
 
-        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
-            leaf_key.serialize_der(),
-        ));
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let server = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()

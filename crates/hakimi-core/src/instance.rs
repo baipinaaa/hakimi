@@ -17,7 +17,9 @@ pub struct InstanceLock {
 #[derive(Debug)]
 pub enum InstanceLockError {
     /// Another long-running instance holds the lock for this data directory.
-    AlreadyRunning { path: PathBuf },
+    AlreadyRunning {
+        path: PathBuf,
+    },
     Io(std::io::Error),
 }
 

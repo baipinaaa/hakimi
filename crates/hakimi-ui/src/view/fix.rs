@@ -59,7 +59,12 @@ fn status_row(
         .padding_xy(20, 14)
         .cross(Align::Center)
         .spacing(12)
-        .child(Element::label(label).font_size(13.0).fg(theme::TEXT).width(76))
+        .child(
+            Element::label(label)
+                .font_size(13.0)
+                .fg(theme::TEXT)
+                .width(76),
+        )
         .child(info)
         .child(Element::col().width(96).cross(Align::Center).child(action))
 }
@@ -194,12 +199,7 @@ pub fn view(s: UiSignals, tx: Sender<Action>) -> Element {
                             .child(Element::flex_spacer())
                             .child(
                                 Element::button(blocked_for_button.map(|blocked| {
-                                    if *blocked {
-                                        "返回加速"
-                                    } else {
-                                        "完成"
-                                    }
-                                    .to_string()
+                                    if *blocked { "返回加速" } else { "完成" }.to_string()
                                 }))
                                 .min_width(96)
                                 .height(30)

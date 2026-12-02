@@ -172,9 +172,7 @@ pub(super) fn platform_restore(state: &SavedState) -> Result<()> {
                     // These must be reported like every other restore command:
                     // a swallowed failure would leave the OS proxy pointing at
                     // a port nothing listens on while claiming success.
-                    if let Err(error) =
-                        run_networksetup(&["-setwebproxystate", service, "off"])
-                    {
+                    if let Err(error) = run_networksetup(&["-setwebproxystate", service, "off"]) {
                         failed.push(format!("{service}: {error:#}"));
                     }
                     if let Err(error) =

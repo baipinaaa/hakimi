@@ -13,9 +13,9 @@ use crate::paths::Paths;
 
 #[cfg(windows)]
 mod windows;
+use crate::util::{atomic_write, atomic_write_private, sha1_hex, sha256_hex};
 #[cfg(windows)]
 use windows::*;
-use crate::util::{atomic_write, atomic_write_private, sha1_hex, sha256_hex};
 
 use super::CA_COMMON_NAME;
 
@@ -120,7 +120,8 @@ pub(super) fn load_material(
     let key = KeyPair::from_pem(&key_pem)
         .with_context(|| format!("parsing CA key {}", key_path.display()))?;
     let original_der = pem_to_der(&pem)?;
-    let fields = super::minider::parse_ca_fields(&original_der).context("parsing CA certificate")?;
+    let fields =
+        super::minider::parse_ca_fields(&original_der).context("parsing CA certificate")?;
     let params = issuer_params_from(&fields)?;
     // `self_signed` 用同一把 CA 私钥重签解析出的参数，得到签名 leaf 时的 issuer 模板
     let issuer = params
@@ -201,7 +202,6 @@ fn persist_material(paths: &Paths, material: &CaMaterial) -> Result<()> {
     Ok(())
 }
 
-
 fn encode_key_file(pem: &[u8]) -> Result<Vec<u8>> {
     #[cfg(windows)]
     {
@@ -233,7 +233,6 @@ fn decode_key_file(bytes: &[u8]) -> Result<String> {
     }
     String::from_utf8(bytes.to_vec()).context("CA key file is not valid UTF-8")
 }
-
 
 pub fn pem_to_der(pem: &str) -> Result<Vec<u8>> {
     let mut in_cert = false;

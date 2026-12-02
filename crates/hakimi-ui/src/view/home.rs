@@ -53,9 +53,14 @@ fn master_card(s: UiSignals, tx: Sender<Action>) -> Element {
                         .weight(1.0)
                         .spacing(3)
                         .child(
-                            Element::label_signal(
-                                running.map(|on| if *on { "加速运行中" } else { "加速已暂停" }.to_string()),
-                            )
+                            Element::label_signal(running.map(|on| {
+                                if *on {
+                                    "加速运行中"
+                                } else {
+                                    "加速已暂停"
+                                }
+                                .to_string()
+                            }))
                             .font_size(13.5)
                             .font_weight(600)
                             .fg(theme::HERO_TEXT),
@@ -152,14 +157,11 @@ fn warn_banner(_s: UiSignals, tx: Sender<Action>) -> Element {
                 .font_size(11.5)
                 .fg(theme::WARN_BANNER_TEXT),
         )
-        .child(
-            Element::row()
-                .width_match()
-                .align(Align::End)
-                .child(text_button("去修复", false).on_click(move |_| {
-                    let _ = tx.send(Action::OpenFix);
-                })),
-        )
+        .child(Element::row().width_match().align(Align::End).child(
+            text_button("去修复", false).on_click(move |_| {
+                let _ = tx.send(Action::OpenFix);
+            }),
+        ))
 }
 
 fn interrupt_banner(tx: Sender<Action>) -> Element {
@@ -252,10 +254,16 @@ fn overview_card(s: UiSignals) -> Element {
                     .child(stat_row("超时", s.stat_bad, bad_role)),
             )
             .child(Element::leaf().height(1).bg(theme::BORDER_CARD_LINE))
-            .child(status_row("DoH", s.stat_doh, s.stat_doh_tone, s.doh_open, move |_| {
-                let opening = !doh_open.get();
-                doh_open.set(opening);
-            }))
+            .child(status_row(
+                "DoH",
+                s.stat_doh,
+                s.stat_doh_tone,
+                s.doh_open,
+                move |_| {
+                    let opening = !doh_open.get();
+                    doh_open.set(opening);
+                },
+            ))
             .child(
                 Element::col()
                     .width_match()
@@ -275,21 +283,17 @@ fn sidebar(s: UiSignals, tx: Sender<Action>) -> Element {
         .border(theme::BORDER_SIDEBAR, 1)
         .border_edges(Edges::RIGHT)
         .child(
-            Element::scroll()
-                .fill()
-                .child(
-                    Element::col()
-                        .width_match()
-                        .padding(16)
-                        .spacing(14)
-                        .child(master_card(s.clone(), tx.clone()))
-                        .child(warn_banner(s.clone(), tx.clone()).visible_signal(warn_visible))
-                        .child(
-                            interrupt_banner(tx.clone()).visible_signal(s.proxy_interrupted),
-                        )
-                        .child(overview_card(s.clone()))
-                        .child(Element::leaf().height(0)),
-                ),
+            Element::scroll().fill().child(
+                Element::col()
+                    .width_match()
+                    .padding(16)
+                    .spacing(14)
+                    .child(master_card(s.clone(), tx.clone()))
+                    .child(warn_banner(s.clone(), tx.clone()).visible_signal(warn_visible))
+                    .child(interrupt_banner(tx.clone()).visible_signal(s.proxy_interrupted))
+                    .child(overview_card(s.clone()))
+                    .child(Element::leaf().height(0)),
+            ),
         )
 }
 
@@ -311,7 +315,11 @@ fn site_row(site: SiteData, tx: Sender<Action>) -> Element {
             Element::label(site.name.clone())
                 .font_size(13.0)
                 .font_weight(500)
-                .fg(if enabled { theme::TEXT } else { theme::TEXT_SOFT }),
+                .fg(if enabled {
+                    theme::TEXT
+                } else {
+                    theme::TEXT_SOFT
+                }),
         )
         .child(
             Element::label(site.summary.clone())
@@ -339,14 +347,12 @@ fn site_row(site: SiteData, tx: Sender<Action>) -> Element {
         .padding_xy(14, 0)
         .cross(Align::Center)
         .spacing(10)
-        .child(
-            Element::checkbox("", check).on_toggle(move |_| {
-                // Controlled checkbox: it does not flip on its own.
-                let on = !check_state.get();
-                check_state.set(on);
-                let _ = check_tx.send(Action::ToggleGroup(check_id.clone(), on));
-            }),
-        )
+        .child(Element::checkbox("", check).on_toggle(move |_| {
+            // Controlled checkbox: it does not flip on its own.
+            let on = !check_state.get();
+            check_state.set(on);
+            let _ = check_tx.send(Action::ToggleGroup(check_id.clone(), on));
+        }))
         .child(site_badge(
             crate::assets::site_logo(&site.icon_key),
             signal(site.initial.clone()),
@@ -357,14 +363,11 @@ fn site_row(site: SiteData, tx: Sender<Action>) -> Element {
     if !site.url.is_empty() {
         let url = site.url.clone();
         let url_tx = tx.clone();
-        header = header.child(
-            Element::col()
-                .width(42)
-                .cross(Align::Center)
-                .child(text_button("访问", false).on_click(move |_| {
-                    let _ = url_tx.send(Action::OpenSite(url.clone()));
-                })),
-        );
+        header = header.child(Element::col().width(42).cross(Align::Center).child(
+            text_button("访问", false).on_click(move |_| {
+                let _ = url_tx.send(Action::OpenSite(url.clone()));
+            }),
+        ));
     }
 
     header = header.child(
@@ -382,7 +385,11 @@ fn site_row(site: SiteData, tx: Sender<Action>) -> Element {
     let menu_hidden = site.hidden;
     let mut row = Element::col()
         .width_match()
-        .bg(if open { theme::TOOLBAR_BG } else { theme::CARD_BG })
+        .bg(if open {
+            theme::TOOLBAR_BG
+        } else {
+            theme::CARD_BG
+        })
         .clickable()
         .on_click(move |_| {
             let _ = row_tx.send(Action::ToggleOpen(row_id.clone()));
@@ -458,8 +465,9 @@ fn sites_header(s: UiSignals, tx: Sender<Action>) -> Element {
     let add_tx = tx.clone();
     // 全选 ⇄ 取消全选: the boolean is written by apply_snapshot so the label
     // follows the real site list instead of comparing formatted counters.
-    let all_label =
-        s.select_all.map(|all| if *all { "取消全选" } else { "全选" }.to_string());
+    let all_label = s
+        .select_all
+        .map(|all| if *all { "取消全选" } else { "全选" }.to_string());
     let select_tx = tx;
     let select_state = s.select_all;
     Element::row()
@@ -475,17 +483,13 @@ fn sites_header(s: UiSignals, tx: Sender<Action>) -> Element {
                 .fg(theme::TEXT)
                 .weight(1.0),
         )
-        .child(
-            common::ghost_button("检测选中").on_click(move |_| {
-                let _ = probe_tx.send(Action::ProbeSelected);
-            }),
-        )
-        .child(
-            common::ghost_button_signal(all_label).on_click(move |_| {
-                let all = select_state.get();
-                let _ = select_tx.send(Action::SelectAll(!all));
-            }),
-        )
+        .child(common::ghost_button("检测选中").on_click(move |_| {
+            let _ = probe_tx.send(Action::ProbeSelected);
+        }))
+        .child(common::ghost_button_signal(all_label).on_click(move |_| {
+            let all = select_state.get();
+            let _ = select_tx.send(Action::SelectAll(!all));
+        }))
         .child(
             Element::button("添加站点")
                 .width(88)
@@ -569,16 +573,14 @@ pub fn view(s: UiSignals, tx: Sender<Action>) -> Element {
                         .spacing(12)
                         .child(sites_header(s.clone(), tx.clone()))
                         .child(
-                            Element::scroll()
-                                .weight(1.0)
-                                .child(
-                                    card(Element::list_signal(
-                                        s.sites,
-                                        |site: &SiteData| site.id.clone(),
-                                        move |site| site_row(site, list_tx.clone()),
-                                    ))
-                                    .width_match(),
-                                ),
+                            Element::scroll().weight(1.0).child(
+                                card(Element::list_signal(
+                                    s.sites,
+                                    |site: &SiteData| site.id.clone(),
+                                    move |site| site_row(site, list_tx.clone()),
+                                ))
+                                .width_match(),
+                            ),
                         ),
                 ),
         )

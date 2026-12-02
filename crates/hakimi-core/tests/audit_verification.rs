@@ -169,8 +169,7 @@ async fn setup(modes: &[Mode]) -> (Arc<Resolver>, Vec<DohServer>, Arc<CacheManag
     config
         .mutate(|config| {
             config.doh.primary = format!("https://127.0.0.1:{}/dns-query", servers[0].addr.port());
-            config.doh.fallback =
-                format!("https://127.0.0.1:{}/dns-query", servers[1].addr.port());
+            config.doh.fallback = format!("https://127.0.0.1:{}/dns-query", servers[1].addr.port());
             Ok(())
         })
         .unwrap();
@@ -221,7 +220,10 @@ async fn ttl_zero_answers_are_cached_with_a_minimum_ttl() {
         hakimi_core::strategy::DohSource::Cache,
         "a ttl=0 answer must be served from the cache via the minimum ttl"
     );
-    assert_eq!(second.ips, first.ips, "the cached answer is the one that won");
+    assert_eq!(
+        second.ips, first.ips,
+        "the cached answer is the one that won"
+    );
     assert_eq!(
         requests_after_second, requests_after_first,
         "a cached ttl=0 answer must not re-query DoH (requests {requests_after_first} -> {requests_after_second})"

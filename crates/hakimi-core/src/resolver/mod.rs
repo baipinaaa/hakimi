@@ -61,7 +61,7 @@ impl IpResolver for Resolver {
 /// failure.
 pub(super) type EndpointCache = Option<(u64, u64, Arc<Vec<EffectiveEndpoint>>)>;
 use endpoints::CachedDohClient;
-use lookup::{FAMILY_GRACE, FAMILY_REFRESH_SLOTS, fresh_resolution_from, stale_resolution_from};
+use lookup::{fresh_resolution_from, stale_resolution_from, FAMILY_GRACE, FAMILY_REFRESH_SLOTS};
 use query::TypeQuery;
 
 #[derive(Clone)]
@@ -104,7 +104,6 @@ impl Resolver {
             family_refresh_slots: Arc::new(tokio::sync::Semaphore::new(FAMILY_REFRESH_SLOTS)),
         })
     }
-
 
     /// Resolve A/AAAA candidates. IPv4 answers come first; both families are
     /// queried together so a dual-stack host gets IPv6 candidates even when
@@ -187,8 +186,8 @@ impl Resolver {
         }
         // IPv4 answers stay first: they are still the better path on networks without
         // working IPv6, and the engine reorders candidates by history anyway.
-        for result in std::iter::once(a_result.expect("the A query always resolves"))
-            .chain(aaaa_result)
+        for result in
+            std::iter::once(a_result.expect("the A query always resolves")).chain(aaaa_result)
         {
             match result {
                 Ok(query) => {
@@ -260,10 +259,8 @@ impl Resolver {
             }
         )
     }
-
 }
 
 #[cfg(test)]
-
 #[cfg(test)]
 mod tests;

@@ -40,24 +40,44 @@ pub fn icon(bytes: &'static [u8], size: i32, tint: Color) -> Element {
 }
 
 pub fn back_icon() -> Element {
-    icon(include_bytes!("../../assets/icons/ic-back.png"), 15, theme::TEXT_BODY)
+    icon(
+        include_bytes!("../../assets/icons/ic-back.png"),
+        15,
+        theme::TEXT_BODY,
+    )
 }
 
 pub fn settings_icon() -> Element {
-    icon(include_bytes!("../../assets/icons/ic-settings.png"), 17, theme::TEXT_SECONDARY)
+    icon(
+        include_bytes!("../../assets/icons/ic-settings.png"),
+        17,
+        theme::TEXT_SECONDARY,
+    )
 }
 
 pub fn chevron_right_icon() -> Element {
-    icon(include_bytes!("../../assets/icons/ic-chevron-right.png"), 8, theme::TEXT_DISABLED)
+    icon(
+        include_bytes!("../../assets/icons/ic-chevron-right.png"),
+        8,
+        theme::TEXT_DISABLED,
+    )
 }
 
 pub fn chevron_down_icon() -> Element {
-    icon(include_bytes!("../../assets/icons/ic-chevron-down.png"), 8, theme::TEXT_CHEVRON_OPEN)
+    icon(
+        include_bytes!("../../assets/icons/ic-chevron-down.png"),
+        8,
+        theme::TEXT_CHEVRON_OPEN,
+    )
 }
 
 #[allow(dead_code)]
 pub fn chevron_menu_icon() -> Element {
-    icon(include_bytes!("../../assets/icons/ic-chevron-menu.png"), 10, theme::TEXT_SECONDARY)
+    icon(
+        include_bytes!("../../assets/icons/ic-chevron-menu.png"),
+        10,
+        theme::TEXT_SECONDARY,
+    )
 }
 
 #[allow(dead_code)]
@@ -116,7 +136,11 @@ pub fn text_button(label: &'static str, accent: bool) -> Element {
         .child(
             Element::label(label)
                 .font_size(12.5)
-                .fg(if accent { theme::ACCENT } else { theme::TEXT_SECONDARY })
+                .fg(if accent {
+                    theme::ACCENT
+                } else {
+                    theme::TEXT_SECONDARY
+                })
                 .align(Align::Center),
         )
 }
@@ -140,7 +164,11 @@ pub fn ghost_button(label: &'static str) -> Element {
 
 /// [`ghost_button`] for a label that follows a signal.
 pub fn ghost_button_signal(label: Signal<String>) -> Element {
-    ghost(Element::label_signal(label).font_size(12.5).fg(theme::TEXT_BODY))
+    ghost(
+        Element::label_signal(label)
+            .font_size(12.5)
+            .fg(theme::TEXT_BODY),
+    )
 }
 
 fn ghost(label: Element) -> Element {
@@ -179,18 +207,13 @@ pub fn choice_pill(label: &'static str, active: Signal<bool>) -> Element {
         .height(28)
         .min_width(44)
         .clickable()
-        .child(
-            Element::leaf()
-                .fill()
-                .corner(5.0)
-                .bg_when(move || {
-                    if ring.get() {
-                        theme::ACCENT
-                    } else {
-                        theme::BORDER_SELECT
-                    }
-                }),
-        )
+        .child(Element::leaf().fill().corner(5.0).bg_when(move || {
+            if ring.get() {
+                theme::ACCENT
+            } else {
+                theme::BORDER_SELECT
+            }
+        }))
         .child(
             Element::leaf()
                 .fill()
@@ -303,12 +326,17 @@ pub fn field_row(
             Element::col()
                 .width(label_width)
                 .spacing(2)
-                .child(Element::label(label).font_size(13.0).fg(theme::TEXT).truncate(Truncate::End))
+                .child(
+                    Element::label(label)
+                        .font_size(13.0)
+                        .fg(theme::TEXT)
+                        .truncate(Truncate::End),
+                )
                 .child(
                     Element::label(hint)
                         .font_size(11.0)
                         .fg(theme::TEXT_MUTED)
-                                .visible_when(move || hint_present),
+                        .visible_when(move || hint_present),
                 ),
         )
         // No flex_spacer: the control carries weight(1.0) and takes the whole
@@ -335,28 +363,25 @@ pub fn toggle_row(
         .cross(Align::Center)
         .spacing(12)
         .child(
-            Element::stack()
-                .height_match()
-                .weight(1.0)
-                .child(
-                    Element::col()
-                        .cross(Align::Start)
-                        .spacing(3)
-                        .align_xy(Align::Start, Align::Center)
-                        .child(Element::label(label).font_size(13.0).fg(theme::TEXT))
-                        .child(
-                            Element::label(hint)
-                                .font_size(11.0)
-                                .fg(theme::TEXT_MUTED)
-                                        .visible_when(move || hint_present),
-                        )
-                        .child(
-                            Element::label_signal(error)
-                                .font_size(11.0)
-                                .fg(theme::DANGER)
-                                        .visible_signal(error.map(|e| !e.is_empty())),
-                        ),
-                ),
+            Element::stack().height_match().weight(1.0).child(
+                Element::col()
+                    .cross(Align::Start)
+                    .spacing(3)
+                    .align_xy(Align::Start, Align::Center)
+                    .child(Element::label(label).font_size(13.0).fg(theme::TEXT))
+                    .child(
+                        Element::label(hint)
+                            .font_size(11.0)
+                            .fg(theme::TEXT_MUTED)
+                            .visible_when(move || hint_present),
+                    )
+                    .child(
+                        Element::label_signal(error)
+                            .font_size(11.0)
+                            .fg(theme::DANGER)
+                            .visible_signal(error.map(|e| !e.is_empty())),
+                    ),
+            ),
         )
         .child(Element::switch(checked).small().on_switch_change(on_change))
 }
@@ -430,7 +455,11 @@ pub fn status_row(
 /// The old `NetRowView`: label + value over a detail line, 36px.
 pub fn net_row(label: String, detail: String, value: String, tone: i32) -> Element {
     let dot = theme::tone_color(tone);
-    let value_color = if tone == 1 || tone == 0 { theme::TEXT_SOFT } else { dot };
+    let value_color = if tone == 1 || tone == 0 {
+        theme::TEXT_SOFT
+    } else {
+        dot
+    };
     let flagged = tone >= 2;
     Element::row()
         .width_match()
@@ -448,7 +477,7 @@ pub fn net_row(label: String, detail: String, value: String, tone: i32) -> Eleme
                             Element::label(label)
                                 .font_size(12.0)
                                 .fg(theme::TEXT_BODY)
-                                                .weight(1.0),
+                                .weight(1.0),
                         )
                         .child(Element::label(value).font_size(11.0).fg(value_color)),
                 )
@@ -484,16 +513,12 @@ pub fn site_badge(logo: Option<ImageContent>, initial: Signal<String>, tile: Col
                     .align(Align::Center)
                     .fit(Fit::Contain),
             ),
-        None => Element::stack()
-            .size(28, 28)
-            .corner(6.0)
-            .bg(tile)
-            .child(
-                Element::label_signal(initial)
-                    .font_size(12.0)
-                    .fg(theme::CARD_BG)
-                    .align(Align::Center),
-            ),
+        None => Element::stack().size(28, 28).corner(6.0).bg(tile).child(
+            Element::label_signal(initial)
+                .font_size(12.0)
+                .fg(theme::CARD_BG)
+                .align(Align::Center),
+        ),
     }
 }
 

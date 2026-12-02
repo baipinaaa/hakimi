@@ -5,12 +5,10 @@ use std::time::{Duration, Instant};
 use anyhow::anyhow;
 use serde::Serialize;
 
+use super::{EffectiveEndpoint, Resolver};
 use crate::dns::TYPE_A;
 use crate::strategy::DohSource;
-use super::{EffectiveEndpoint, Resolver};
 use crate::util::{now, redact_url};
-
-
 
 /// Consecutive failures before an endpoint is skipped for a while. One failure
 /// already triggers the hedge, but a single bad round trip must not demote the
@@ -239,7 +237,6 @@ impl Resolver {
         out
     }
 
-
     pub(super) fn record_health(
         &self,
         endpoint: &EffectiveEndpoint,
@@ -250,13 +247,9 @@ impl Resolver {
         let now = Instant::now();
         let (previous, entered_cooldown, failures, cooldown_until) = {
             let mut health = self.health.write();
-            let previous = health.get(&endpoint.url).map(|entry| {
-                (
-                    entry.healthy,
-                    entry.failures,
-                    entry.cooldown_until,
-                )
-            });
+            let previous = health
+                .get(&endpoint.url)
+                .map(|entry| (entry.healthy, entry.failures, entry.cooldown_until));
             let was_cooling = previous
                 .and_then(|entry| entry.2)
                 .is_some_and(|until| until > now);
@@ -338,25 +331,20 @@ impl Resolver {
         let now = Instant::now();
         let health = self.health.read();
         let mut order: Vec<usize> = (0..endpoints.len()).collect();
-        order.sort_by_key(|&index| {
-            match health.get(&endpoints[index].url) {
-                Some(entry) => match entry.cooldown_until {
-                    Some(until) if entry.cooling(now) => (1u8, until, index),
-                    _ => (0u8, now, index),
-                },
-                None => (0u8, now, index),
-            }
+        order.sort_by_key(|&index| match health.get(&endpoints[index].url) {
+            Some(entry) => match entry.cooldown_until {
+                Some(until) if entry.cooling(now) => (1u8, until, index),
+                _ => (0u8, now, index),
+            },
+            None => (0u8, now, index),
         });
         order
     }
 }
 
-
 /// Cooldown for a consecutive-failure count: 30 s after the third failure,
 /// doubling up to ten minutes.
 pub(super) fn cooldown_delay(failures: u32) -> Duration {
-    let steps = failures
-        .saturating_sub(ENDPOINT_FAILURE_THRESHOLD)
-        .min(5);
+    let steps = failures.saturating_sub(ENDPOINT_FAILURE_THRESHOLD).min(5);
     (ENDPOINT_COOLDOWN_BASE * 2u32.pow(steps)).min(ENDPOINT_COOLDOWN_MAX)
 }

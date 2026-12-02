@@ -58,12 +58,8 @@ pub async fn check() -> Result<CheckOutcome> {
     if !status.is_success() {
         bail!("GitHub 返回了 HTTP {}", status.as_u16());
     }
-    let text = response
-        .text()
-        .await
-        .context("读取更新清单失败")?;
-    let body: Value =
-        serde_json::from_str(&text).context("解析更新清单失败")?;
+    let text = response.text().await.context("读取更新清单失败")?;
+    let body: Value = serde_json::from_str(&text).context("解析更新清单失败")?;
     parse_manifest(&body, current_version())
 }
 

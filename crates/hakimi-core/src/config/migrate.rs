@@ -149,7 +149,6 @@ fn migrate_download_min_size_default(config: &mut AppConfig) -> bool {
     )
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

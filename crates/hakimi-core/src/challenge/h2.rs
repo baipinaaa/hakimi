@@ -40,9 +40,7 @@ pub fn settings_order() -> SettingsOrder {
 
 /// 按 [`CHROME_PSEUDO_ORDER`] 组装伪头顺序。
 pub fn pseudo_order() -> PseudoOrder {
-    PseudoOrder::builder()
-        .extend(CHROME_PSEUDO_ORDER)
-        .build()
+    PseudoOrder::builder().extend(CHROME_PSEUDO_ORDER).build()
 }
 
 #[cfg(test)]

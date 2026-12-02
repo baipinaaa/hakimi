@@ -293,11 +293,7 @@ pub(crate) fn segment_eligible(
 /// Chunk size, chunk count and connection count for one download.
 ///
 /// The config value is a ceiling: 8 below the size line and 12 above
-fn plan_download(
-    total_len: u64,
-    cfg_segments: usize,
-    cfg_chunk_bytes: u64,
-) -> (u64, u64, usize) {
+fn plan_download(total_len: u64, cfg_segments: usize, cfg_chunk_bytes: u64) -> (u64, u64, usize) {
     let cap = if total_len >= SEGMENT_TIER_BYTES {
         DIRECT_SEGMENT_MAX
     } else {
@@ -1194,14 +1190,15 @@ impl hyper::body::Body for SegmentedBody {
 mod tests {
     use super::{
         candidate_uri, claim, content_encoded, credential_headers, expected_chunk_len,
-        github_artifact_entry, headers_eligible, host_header,
-        parse_content_range, plan_download, range_request_headers, response_eligible,
-        response_eligible_from, run_merger, Shared, Source, Worker, MIB,
-        NEXT_AFTER_STREAM_CHUNK,
+        github_artifact_entry, headers_eligible, host_header, parse_content_range, plan_download,
+        range_request_headers, response_eligible, response_eligible_from, run_merger, Shared,
+        Source, Worker, MIB, NEXT_AFTER_STREAM_CHUNK,
     };
     use crate::cache::{CacheManager, LastGoodEntry};
     use crate::catalog::RemoteIpProvider;
-    use crate::config::{ConfigManager, DomainRule, DownloadConfig, GroupConfig, RoutePolicy, VerifyMode};
+    use crate::config::{
+        ConfigManager, DomainRule, DownloadConfig, GroupConfig, RoutePolicy, VerifyMode,
+    };
     use crate::decision::DecisionEngine;
     use crate::ip_tester::TlsContext;
     use crate::paths::Paths;

@@ -339,7 +339,12 @@ async fn send_on(
         // 逐跳头由 h2 自己生成；`host` 会被 :authority 取代。
         if matches!(
             name.as_str(),
-            "connection" | "proxy-connection" | "keep-alive" | "transfer-encoding" | "upgrade" | "host"
+            "connection"
+                | "proxy-connection"
+                | "keep-alive"
+                | "transfer-encoding"
+                | "upgrade"
+                | "host"
         ) {
             continue;
         }

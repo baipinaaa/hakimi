@@ -393,7 +393,9 @@ pub(crate) enum Action {
     ResetCatalogUrls,
     // background results
     ProbeFinished,
-    CaOutcome { message: Option<String> },
+    CaOutcome {
+        message: Option<String>,
+    },
     UpdateResult {
         status: String,
         available: bool,

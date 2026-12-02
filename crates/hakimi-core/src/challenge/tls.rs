@@ -109,9 +109,8 @@ impl CertificateCompressor for ZlibCertDecompressor {
     const CAN_DECOMPRESS: bool = true;
 
     fn decompress<W: std::io::Write>(&self, input: &[u8], output: &mut W) -> std::io::Result<()> {
-        let plain = miniz_oxide::inflate::decompress_to_vec_zlib(input).map_err(|error| {
-            std::io::Error::other(format!("证书 zlib 解压失败: {error:?}"))
-        })?;
+        let plain = miniz_oxide::inflate::decompress_to_vec_zlib(input)
+            .map_err(|error| std::io::Error::other(format!("证书 zlib 解压失败: {error:?}")))?;
         output.write_all(&plain)
     }
 }
@@ -192,7 +191,10 @@ fn system_root_der() -> Result<&'static [Vec<u8>]> {
     let cached = CACHE.get_or_init(|| {
         let mut ders: Vec<Vec<u8>> = Vec::new();
         // 机器级与用户级都读：有的环境（受限账号、CI runner）只有其中一边有根证书。
-        for flags in [CERT_SYSTEM_STORE_LOCAL_MACHINE, CERT_SYSTEM_STORE_CURRENT_USER] {
+        for flags in [
+            CERT_SYSTEM_STORE_LOCAL_MACHINE,
+            CERT_SYSTEM_STORE_CURRENT_USER,
+        ] {
             for name in ["ROOT\0", "CA\0"] {
                 let wide: Vec<u16> = name.encode_utf16().collect();
                 let handle = unsafe {
@@ -329,8 +331,8 @@ mod tests {
 
     #[test]
     fn chrome_profile_builds_a_connector() {
-        let connector = connector(chrome(), &[b"h2", b"http/1.1"], true)
-            .expect("BoringSSL 应该接受这组参数");
+        let connector =
+            connector(chrome(), &[b"h2", b"http/1.1"], true).expect("BoringSSL 应该接受这组参数");
         let _ = connector;
     }
 
@@ -346,7 +348,7 @@ mod tests {
             0x69, 0x04, 0xa5, 0x22, 0xba, 0xc2, 0xdb, 0x1c, 0x70, 0xaf, 0x1e, 0xc5, 0x3c, 0xb0,
             0x72, 0x00, 0x04, 0x00, 0x01, 0x00, 0x01, 0x00, 0x12, 0x63, 0x6c, 0x6f, 0x75, 0x64,
             0x66, 0x6c, 0x61, 0x72, 0x65, 0x2d, 0x65, 0x63, 0x68, 0x2e, 0x63, 0x6f, 0x6d, 0x00,
-            0x00
+            0x00,
         ];
 
         let connector = connector(chrome(), &[b"h2"], false).expect("connector");

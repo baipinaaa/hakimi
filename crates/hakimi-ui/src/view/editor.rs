@@ -50,7 +50,11 @@ fn field(label: &'static str, input: Element) -> Element {
     Element::col()
         .width_match()
         .spacing(6)
-        .child(Element::label(label).font_size(11.5).fg(theme::TEXT_SECONDARY))
+        .child(
+            Element::label(label)
+                .font_size(11.5)
+                .fg(theme::TEXT_SECONDARY),
+        )
         .child(input)
 }
 
@@ -90,13 +94,9 @@ fn domain_row(row: EditorRowState, removable: bool, tx: Sender<Action>) -> Eleme
     // Always reserve the trailing slot so inputs and dropdowns line up on
     // every row. Only multi-row editors show the actual "移除" action.
     if removable {
-        controls = controls.child(
-            text_button("移除", false)
-                .min_width(44)
-                .on_click(move |_| {
-                    let _ = remove_tx.send(Action::RemoveDomain(index));
-                }),
-        );
+        controls = controls.child(text_button("移除", false).min_width(44).on_click(move |_| {
+            let _ = remove_tx.send(Action::RemoveDomain(index));
+        }));
     } else {
         controls = controls.child(Element::leaf().width(44));
     }
@@ -233,14 +233,10 @@ fn verify_section(s: &UiSignals) -> Element {
         let active = s.editor_verify.map(move |value| *value == index);
         let set = s.editor_verify;
         let armed = s.editor_off_armed;
-        pills = pills.child(
-            choice_pill(label, active)
-                .weight(1.0)
-                .on_click(move |_| {
-                    set.set(index);
-                    armed.set(false);
-                }),
-        );
+        pills = pills.child(choice_pill(label, active).weight(1.0).on_click(move |_| {
+            set.set(index);
+            armed.set(false);
+        }));
     }
 
     Element::col()
@@ -282,15 +278,14 @@ pub fn view(s: UiSignals, tx: Sender<Action>) -> Element {
     let default_labels = ["自动", "直连", "ECH", "SNI 伪装", "自定义"];
     let mut default_pills = Element::row().width_match().spacing(6);
     for (i, label) in default_labels.iter().enumerate() {
-        let active = s.editor_default_preset.map(move |preset| *preset == i as i32);
+        let active = s
+            .editor_default_preset
+            .map(move |preset| *preset == i as i32);
         let set = s.editor_default_preset;
-        default_pills = default_pills.child(
-            choice_pill(label, active)
-                .weight(1.0)
-                .on_click(move |_| {
-                    set.set(i as i32);
-                }),
-        );
+        default_pills =
+            default_pills.child(choice_pill(label, active).weight(1.0).on_click(move |_| {
+                set.set(i as i32);
+            }));
     }
 
     let delete_id = s.editor_id;
@@ -329,25 +324,18 @@ pub fn view(s: UiSignals, tx: Sender<Action>) -> Element {
             ),
         ))
         .child(section_heading("域名与线路"))
-        .child(
-            Element::col()
-                .width_match()
-                .spacing(8)
-                .child(domain_list),
-        )
+        .child(Element::col().width_match().spacing(8).child(domain_list))
         .child(caption(
             "支持粘贴完整网址，保存时自动提取域名；每个域名可单独选线路，不选则用默认线路。",
         ))
         .child(
-            Element::row()
-                .width_match()
-                .child(
-                    text_button("＋ 添加域名", true)
-                        .min_width(100)
-                        .on_click(move |_| {
-                            let _ = add_tx.send(Action::AddDomain);
-                        }),
-                ),
+            Element::row().width_match().child(
+                text_button("＋ 添加域名", true)
+                    .min_width(100)
+                    .on_click(move |_| {
+                        let _ = add_tx.send(Action::AddDomain);
+                    }),
+            ),
         )
         .child(section_heading("默认线路"))
         .child(default_pills)
@@ -419,63 +407,60 @@ pub fn view(s: UiSignals, tx: Sender<Action>) -> Element {
                         .visible_signal(read_only),
                 )
                 .child(ghost_button("关闭", cancel_tx))
-                .child(
-                    save_button(save_tx)
-                        .visible_signal(read_only.map(|only| !*only)),
-                ),
+                .child(save_button(save_tx).visible_signal(read_only.map(|only| !*only))),
         );
 
-    let panel = Element::col()
-        .width(560)
-        .bg(theme::CARD_BG)
-        .corner(12.0)
-        .shadow(Shadow::new(0.0, 18.0, 48.0, theme::DIALOG_SHADOW))
-        .child(
-            Element::col()
-                .width_match()
-                .bg(theme::TOOLBAR_BG)
-                .child(
-                    Element::row()
-                        .width_match()
-                        .height(52)
-                        .padding_xy(20, 0)
-                        .cross(Align::Center)
-                        .child(
-                            Element::label_signal(
-                                s.editor_is_new
-                                    .map(|new| if *new { "添加站点" } else { "编辑站点" }.to_string()),
+    let panel =
+        Element::col()
+            .width(560)
+            .bg(theme::CARD_BG)
+            .corner(12.0)
+            .shadow(Shadow::new(0.0, 18.0, 48.0, theme::DIALOG_SHADOW))
+            .child(
+                Element::col()
+                    .width_match()
+                    .bg(theme::TOOLBAR_BG)
+                    .child(
+                        Element::row()
+                            .width_match()
+                            .height(52)
+                            .padding_xy(20, 0)
+                            .cross(Align::Center)
+                            .child(
+                                Element::label_signal(s.editor_is_new.map(|new| {
+                                    if *new { "添加站点" } else { "编辑站点" }.to_string()
+                                }))
+                                .font_size(15.0)
+                                .font_weight(600)
+                                .fg(theme::TEXT)
+                                .weight(1.0),
                             )
-                            .font_size(15.0)
-                            .font_weight(600)
-                            .fg(theme::TEXT)
-                            .weight(1.0),
-                        )
-                        .child(
-                            Element::stack()
-                                .size(26, 26)
-                                .corner(6.0)
-                                .clickable()
-                                .on_click(move |_| {
-                                    let _ = close_tx.send(Action::CloseEditor);
-                                })
-                                .child(
-                                    Element::label("✕")
-                                        .font_size(14.0)
-                                        .fg(theme::TEXT_MUTED)
-                                        .align(Align::Center),
-                                ),
-                        ),
-                )
-                .child(Element::leaf().height(1).bg(theme::BORDER_SOFT)),
-        )
-        .child(
-            Element::scroll()
-                .width_match()
-                .max_height(430)
-                .child(body.width_match()),
-        )
-        .child(Element::leaf().height(1).bg(theme::BORDER_SOFT))
-        .child(footer);
+                            .child(
+                                Element::stack()
+                                    .size(26, 26)
+                                    .corner(6.0)
+                                    .clickable()
+                                    .on_click(move |_| {
+                                        let _ = close_tx.send(Action::CloseEditor);
+                                    })
+                                    .child(
+                                        Element::label("✕")
+                                            .font_size(14.0)
+                                            .fg(theme::TEXT_MUTED)
+                                            .align(Align::Center),
+                                    ),
+                            ),
+                    )
+                    .child(Element::leaf().height(1).bg(theme::BORDER_SOFT)),
+            )
+            .child(
+                Element::scroll()
+                    .width_match()
+                    .max_height(430)
+                    .child(body.width_match()),
+            )
+            .child(Element::leaf().height(1).bg(theme::BORDER_SOFT))
+            .child(footer);
 
     // Instant (no animation) modal: dim the window, centre the panel, and let
     // clicking the scrim dismiss. Kept flat so it opens immediately.

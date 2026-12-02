@@ -137,7 +137,8 @@ pub(super) fn platform_snapshot(_mode: ProxyMode) -> Result<SavedState> {
     })
 }
 
-pub(super) const INTERNET_SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+pub(super) const INTERNET_SETTINGS: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
 
 pub(super) const INTERNET_CONNECTIONS: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Internet Settings\Connections";
@@ -214,8 +215,8 @@ pub(super) fn snapshot_connection_blobs() -> Vec<WinConnectionBlob> {
     use winreg::enums::{RegType, HKEY_CURRENT_USER, KEY_READ};
     use winreg::RegKey;
 
-    let Ok(key) = RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey_with_flags(INTERNET_CONNECTIONS, KEY_READ)
+    let Ok(key) =
+        RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(INTERNET_CONNECTIONS, KEY_READ)
     else {
         return Vec::new();
     };
@@ -474,7 +475,11 @@ pub(super) fn connection_blob_matches(
 
 /// Read the LAN blob back, allowing a moment for WinINet to flush the API
 /// write. A false "not persisted" must not warn on a healthy machine.
-pub(super) fn lan_blob_persisted(flags: u32, pac_url: Option<&str>, proxy_server: Option<&str>) -> bool {
+pub(super) fn lan_blob_persisted(
+    flags: u32,
+    pac_url: Option<&str>,
+    proxy_server: Option<&str>,
+) -> bool {
     for attempt in 0..4 {
         if connection_blob_matches(None, flags, pac_url, proxy_server) {
             return true;
@@ -642,7 +647,8 @@ pub(super) fn platform_apply_http(_state_path: &Path, proxy: SocketAddr) -> Resu
         && key.get_value::<u32, _>("ProxyEnable").ok() == Some(1)
         && key.get_value::<String, _>("ProxyServer").ok().as_deref() == Some(server.as_str());
     if !mirror_ok {
-        failed.push("the registry proxy mirror no longer contains this proxy after the apply".into());
+        failed
+            .push("the registry proxy mirror no longer contains this proxy after the apply".into());
     }
     if !lan_blob_persisted(flags, None, Some(&server)) {
         failed.push(

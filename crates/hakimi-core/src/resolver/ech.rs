@@ -2,15 +2,16 @@ use std::time::Instant;
 
 use anyhow::{bail, Result};
 
+use super::lookup::{
+    MIN_CACHE_TTL_SECS, STALE_REFRESH_BACKOFF, STALE_REFRESH_BACKOFF_MAX,
+    STALE_WHILE_REVALIDATE_SECS,
+};
+use super::{EffectiveEndpoint, Resolver};
 use crate::cache::CachedEch;
 use crate::dns::TYPE_HTTPS;
 use crate::domain::normalize_hostname_cow;
 use crate::strategy::DohSource;
-use super::{EffectiveEndpoint, Resolver};
-use super::lookup::{MIN_CACHE_TTL_SECS, STALE_REFRESH_BACKOFF, STALE_REFRESH_BACKOFF_MAX, STALE_WHILE_REVALIDATE_SECS};
 use crate::util::now;
-
-
 
 pub(super) const SHARED_ECH_DOMAIN: &str = "cloudflare-ech.com";
 const SHARED_ECH_TTL_SECS: u32 = 30 * 60;
@@ -106,7 +107,6 @@ impl Resolver {
             }
         });
     }
-
 
     /// Fetch the ECHConfigList from the domain's HTTPS RR. A fresh cached config wins; on a
     /// live failure an expired config is used as a last resort.
@@ -236,9 +236,7 @@ impl Resolver {
         // could race duplicate live lookups for it. Waiter semantics are
         // unchanged: the first caller queries, everyone else joins the same
         // queue and re-checks the cache afterwards.
-        let _guard = self
-            .query_lock(format!("ech|{}", SHARED_ECH_DOMAIN))
-            .await;
+        let _guard = self.query_lock(format!("ech|{}", SHARED_ECH_DOMAIN)).await;
         if let Some(cached) = self.cache.ech(SHARED_ECH_DOMAIN, true) {
             let config = cached.ech_config;
             return Ok(EchOutcome {
@@ -293,5 +291,4 @@ impl Resolver {
 
         bail!("unable to fetch the shared Cloudflare ECH config")
     }
-
 }

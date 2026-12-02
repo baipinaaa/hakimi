@@ -1,14 +1,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::{DohResolution, Resolver};
 use crate::cache::CachedAnswer;
 use crate::dns::{TYPE_A, TYPE_AAAA};
 use crate::domain::normalize_hostname_cow;
 use crate::strategy::DohSource;
-use super::{DohResolution, Resolver};
 use crate::util::now;
-
-
 
 /// After a DoH TTL expires, serve the still-usable answer for this short grace
 /// period while a background query refreshes it. Without the grace, every
@@ -32,7 +30,6 @@ pub(super) const FAMILY_GRACE: Duration = Duration::from_secs(1);
 /// Background AAAA lookups that may run at once. A page full of IPv4-only
 /// names must not spawn one query each while their IPv4 answers come back.
 pub(super) const FAMILY_REFRESH_SLOTS: usize = 8;
-
 
 /// One family's cached answer, reduced to what the merge tiers need. All
 /// freshness fields are evaluated against one `now`, so the fresh, stale and
@@ -97,11 +94,14 @@ impl Resolver {
     /// may have expired while the first one is still valid. Stopping at the
     /// first fresh family here would leave the expired one unqueried until the
     /// fresh family expires as well.
-    pub(super) fn ip_cache_needs_refresh(&self, domain: &str, at: chrono::DateTime<chrono::Utc>) -> bool {
+    pub(super) fn ip_cache_needs_refresh(
+        &self,
+        domain: &str,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
         let families = self.cached_families(domain, at);
         fresh_resolution_from(&families).is_none() || any_family_expired(&families)
     }
-
 
     pub(super) async fn query_lock(&self, key: String) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = {
@@ -177,7 +177,6 @@ impl Resolver {
         });
     }
 
-
     /// Finish an AAAA lookup the IPv4 answer did not wait for. The result lands
     /// in the cache, so the next resolution (and later connections) see the
     /// IPv6 candidates. Bounded by a semaphore: one slow IPv6 path must not
@@ -200,9 +199,7 @@ impl Resolver {
             let _ = resolver.query_one_type(&domain, qtype).await;
         });
     }
-
 }
-
 
 /// Merge every fresh cached A/AAAA answer into one resolution.
 ///

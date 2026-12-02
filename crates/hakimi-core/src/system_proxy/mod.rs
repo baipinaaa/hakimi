@@ -96,7 +96,6 @@ struct MacHttpState {
     secure_port: Option<u16>,
 }
 
-
 // [fork] 平台实现按操作系统分文件：Windows（WinINet + 连接 blob）、macOS
 // （networksetup/scutil）、其余平台（明确报不支持）。mod.rs 只保留与平台无关
 // 的公共逻辑，平台文件通过下面的 glob 导入提供同名 `platform_*` 函数。
@@ -303,7 +302,11 @@ impl SystemProxyManager {
                 }
             }
             for pac in &mut state.mac_pac {
-                if pac.url.as_deref().is_some_and(|stored| same_url(stored, own)) {
+                if pac
+                    .url
+                    .as_deref()
+                    .is_some_and(|stored| same_url(stored, own))
+                {
                     pac.enabled = false;
                     pac.url = None;
                 }
@@ -518,7 +521,6 @@ fn scutil_http_current(text: &str) -> Option<String> {
         None
     }
 }
-
 
 #[cfg(all(test, windows))]
 mod tests {

@@ -9,9 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use hakimi_core::config::{
-    AppConfig, DomainRule, GroupConfig, ProxyMode, RoutePolicy, VerifyMode,
-};
+use hakimi_core::config::{AppConfig, DomainRule, GroupConfig, ProxyMode, RoutePolicy, VerifyMode};
 use hakimi_core::runtime::HakimiRuntime;
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jstring, JNI_FALSE, JNI_TRUE};
@@ -154,8 +152,6 @@ fn default_catalog_urls() -> String {
     })
     .to_string()
 }
-
-
 
 fn apply_config(raw: &str) -> Result<()> {
     let host = host()?;
@@ -410,7 +406,6 @@ pub extern "system" fn Java_com_hakimi_probe_Native_defaultCatalogUrls(
         .unwrap_or_else(|_| "{}".to_string());
     new_string(&mut env, value)
 }
-
 
 #[no_mangle]
 pub extern "system" fn Java_com_hakimi_probe_Native_applyConfig(

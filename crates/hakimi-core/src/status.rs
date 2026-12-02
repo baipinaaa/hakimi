@@ -284,8 +284,7 @@ impl StatusStore {
             if existing.state != diagnostics.state {
                 state_change = Some((existing.state, diagnostics.state));
                 if existing.state != State::Checking && diagnostics.state != State::Checking {
-                    transition_log =
-                        Some((existing.state, diagnostics.state, diagnostics.clone()));
+                    transition_log = Some((existing.state, diagnostics.state, diagnostics.clone()));
                 }
             }
             // Reuse the existing key: the common path is an update of a known
@@ -1005,12 +1004,8 @@ mod tests {
     #[test]
     fn settling_provisional_failures_publishes_one_failure() {
         let store = StatusStore::new();
-        let mut diagnostic = DomainDiagnostics::checking(
-            Some("test".into()),
-            "a.example",
-            Vec::new(),
-            0,
-        );
+        let mut diagnostic =
+            DomainDiagnostics::checking(Some("test".into()), "a.example", Vec::new(), 0);
         diagnostic.error = Some(FailureReason::TcpTimeout);
         store.record(diagnostic);
         assert_eq!(store.get("a.example").unwrap().state, State::Checking);

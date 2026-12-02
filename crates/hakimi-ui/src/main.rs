@@ -41,9 +41,9 @@ pub(crate) use model::build_snapshot;
 #[cfg(test)]
 pub(crate) use model::icon_key_for;
 pub(crate) use model::{
-    build_sites, doh_entries, doh_summary, finish_snapshot, format_route,
-    normalize_domain_host, parse_route, route_from_preset, route_preset_index, text,
-    DohObservation, NetStatus, SiteData, SweepState,
+    build_sites, doh_entries, doh_summary, finish_snapshot, format_route, normalize_domain_host,
+    parse_route, route_from_preset, route_preset_index, text, DohObservation, NetStatus, SiteData,
+    SweepState,
 };
 #[cfg(test)]
 pub(crate) use ui_state::SettlePhase;
@@ -337,7 +337,6 @@ pub(crate) fn settings_values(config: &Value) -> SettingsValues {
         auto_connect: startup_flag("autoConnect"),
     }
 }
-
 
 fn apply_setting_string(runtime: &HakimiRuntime, key: &str, value: &str) -> Option<String> {
     // A field that was empty and is committed empty again is not an edit: the

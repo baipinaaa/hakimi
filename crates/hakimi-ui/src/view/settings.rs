@@ -551,8 +551,8 @@ fn section_network(s: UiSignals, tx: Sender<Action>) -> Element {
                         {
                             let quic_tx = tx.clone();
                             move |_, v| {
-                                let _ = quic_tx
-                                    .send(Action::SaveBool("advanced.blockQuic".into(), v));
+                                let _ =
+                                    quic_tx.send(Action::SaveBool("advanced.blockQuic".into(), v));
                             }
                         },
                     )),

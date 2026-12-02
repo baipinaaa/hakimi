@@ -15,7 +15,10 @@ mod tests {
     #[test]
     fn response_cookies_are_stripped() {
         let mut headers = HeaderMap::new();
-        headers.append(header::SET_COOKIE, HeaderValue::from_static("session=third-party"));
+        headers.append(
+            header::SET_COOKIE,
+            HeaderValue::from_static("session=third-party"),
+        );
         headers.append(header::SET_COOKIE, HeaderValue::from_static("pref=relay"));
         headers.insert(SET_COOKIE2, HeaderValue::from_static("legacy=third-party"));
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));

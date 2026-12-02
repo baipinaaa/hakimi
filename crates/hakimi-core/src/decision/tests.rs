@@ -9,7 +9,9 @@ use parking_lot::Mutex;
 
 use crate::cache::{CacheManager, LastGoodEntry};
 use crate::catalog::RemoteIpProvider;
-use crate::config::{ConfigManager, DomainRule, GroupConfig, RouteAttempt, RoutePolicy, VerifyMode};
+use crate::config::{
+    ConfigManager, DomainRule, GroupConfig, RouteAttempt, RoutePolicy, VerifyMode,
+};
 use crate::ip_tester::{ConnectError, ProbeSuccess};
 use crate::paths::Paths;
 use crate::resolver::{DohResolution, EchOutcome, IpResolver};
@@ -95,7 +97,11 @@ impl Prober for FakeProber {
         if self.dead_tcp.lock().contains(&ip) {
             return Err(ConnectError::TcpTimeout);
         }
-        if self.stalled_tls.lock().iter().any(|(stalled_ip, stalled_mode)| *stalled_ip == ip && *stalled_mode == mode)
+        if self
+            .stalled_tls
+            .lock()
+            .iter()
+            .any(|(stalled_ip, stalled_mode)| *stalled_ip == ip && *stalled_mode == mode)
         {
             return Err(ConnectError::TlsTimeout);
         }
@@ -330,8 +336,10 @@ async fn ewma_smooths_a_slow_sample_before_ranking() {
     // The catalog puts the steady address first, so only the EWMA rank —
     // not the insertion order — can put the fluctuated one ahead.
     *h.remote.ips.lock() = Some(vec![steady, fluctuated]);
-    h.engine.record_ip("example.com", fluctuated, Some(10), false);
-    h.engine.record_ip("example.com", fluctuated, Some(1000), false);
+    h.engine
+        .record_ip("example.com", fluctuated, Some(10), false);
+    h.engine
+        .record_ip("example.com", fluctuated, Some(1000), false);
     // Two samples put the EWMA at 307ms, still under this 500ms address;
     // ranking on the raw sample instead would flip the order.
     h.engine.record_ip("example.com", steady, Some(500), false);
@@ -1101,8 +1109,13 @@ async fn traffic_path_block_pages_retire_without_penalizing_the_ip() {
     h.engine.remember_plan_arc(Arc::new(github_plan));
 
     assert!(
-        h.engine
-            .note_blocked_candidate("github.com", 443, true, http::StatusCode::TOO_MANY_REQUESTS, false),
+        h.engine.note_blocked_candidate(
+            "github.com",
+            443,
+            true,
+            http::StatusCode::TOO_MANY_REQUESTS,
+            false
+        ),
         "the route must still be reported as invalidated"
     );
     assert!(
@@ -1801,11 +1814,7 @@ async fn a_learned_no_sni_route_is_reused_from_the_plan_cache() {
     *harness.remote.catalog.lock() = true;
     let ip: IpAddr = "1.1.1.1".parse().unwrap();
     *harness.remote.ips.lock() = Some(vec![ip]);
-    harness
-        .prober
-        .working_fake_sni
-        .lock()
-        .insert((ip, None));
+    harness.prober.working_fake_sni.lock().insert((ip, None));
 
     let outcome = harness.engine.decide_https("example.com").await;
     let plan = outcome.plan.expect("the no-SNI rung must work");
@@ -1837,10 +1846,7 @@ async fn a_learned_no_sni_route_is_reused_from_the_plan_cache() {
 /// every address, so redialling it on the next cold connection is pure waste.
 #[tokio::test]
 async fn a_certificate_mismatch_retires_the_name_for_that_domain() {
-    let harness = harness(
-        &["example.com", "other.test"],
-        RoutePolicy::sni(Vec::new()),
-    );
+    let harness = harness(&["example.com", "other.test"], RoutePolicy::sni(Vec::new()));
     *harness.remote.catalog.lock() = true;
     let ip: IpAddr = "1.1.1.1".parse().unwrap();
     *harness.remote.ips.lock() = Some(vec![ip]);
@@ -1899,14 +1905,21 @@ async fn a_handshake_failure_keeps_the_name_in_the_sweep() {
         _ => panic!("expected a group cursor"),
     };
     let first = cursor.next_plan().await.expect("a fake-SNI plan");
-    cursor.note_failure(&first, FailureReason::TlsTimeout, "handshake stalled".into());
+    cursor.note_failure(
+        &first,
+        FailureReason::TlsTimeout,
+        "handshake stalled".into(),
+    );
 
     let mut cursor = match harness.engine.route("example.com", 443, true) {
         Route::Group(cursor) => cursor,
         _ => panic!("expected a group cursor"),
     };
     let next = cursor.next_plan().await.expect("a fake-SNI plan");
-    assert_eq!(next.sni, None, "a stalled handshake must not retire the name");
+    assert_eq!(
+        next.sni, None,
+        "a stalled handshake must not retire the name"
+    );
 }
 
 /// A long configured list is not a longer sweep: three names is the budget.
@@ -1984,9 +1997,7 @@ async fn a_rejected_sni_name_returns_after_the_ttl() {
         let mut rejected = harness.engine.sni_rejections.write();
         for by_name in rejected.values_mut() {
             for at in by_name.values_mut() {
-                *at = Instant::now()
-                    - super::engine::SNI_REJECTION_TTL
-                    - Duration::from_secs(1);
+                *at = Instant::now() - super::engine::SNI_REJECTION_TTL - Duration::from_secs(1);
             }
         }
     }
@@ -2011,10 +2022,14 @@ async fn a_network_change_forgets_rejected_sni_names() {
     harness
         .engine
         .note_sni_rejection("example.com", Some("www.bing.com".into()));
-    assert!(harness.engine.sni_rejected("example.com", Some("www.bing.com")));
+    assert!(harness
+        .engine
+        .sni_rejected("example.com", Some("www.bing.com")));
 
     harness.engine.on_network_change();
-    assert!(!harness.engine.sni_rejected("example.com", Some("www.bing.com")));
+    assert!(!harness
+        .engine
+        .sni_rejected("example.com", Some("www.bing.com")));
 }
 
 /// When every name is out, the route has no fake-SNI attempt left: it must fall
@@ -2105,11 +2120,17 @@ async fn a_rejection_keeps_the_learned_plan() {
 
     let outcome = harness.engine.decide_https("example.com").await;
     assert!(outcome.plan.is_some());
-    assert!(harness.engine.cached_plan("example.com", 443, true).is_some());
+    assert!(harness
+        .engine
+        .cached_plan("example.com", 443, true)
+        .is_some());
 
     harness.engine.note_sni_rejection("example.com", None);
     assert!(
-        harness.engine.cached_plan("example.com", 443, true).is_some(),
+        harness
+            .engine
+            .cached_plan("example.com", 443, true)
+            .is_some(),
         "the proven route must survive a rejection recorded elsewhere"
     );
 }
@@ -2288,8 +2309,7 @@ fn bench_plan_cache_prune() {
             .values()
             .map(|inner| inner.len())
             .sum::<usize>()
-            < PLAN_CACHE_MAX
-                - 1
+            < PLAN_CACHE_MAX - 1
         {
             let mut plan = test_plan(TlsMode::Direct, None);
             plan.domain = format!("{prefix}{counter}.example");

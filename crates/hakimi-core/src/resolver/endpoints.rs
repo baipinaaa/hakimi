@@ -4,12 +4,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 
+use super::Resolver;
 use crate::config::{AppConfig, DohEndpoint};
 use crate::strategy::DohSource;
-use super::Resolver;
 use crate::util::redact_url;
-
-
 
 /// reading, not after `Response::bytes()` has already buffered an unbounded
 /// chunked response from a broken or hostile DoH endpoint.
@@ -110,7 +108,10 @@ impl Resolver {
         endpoints
     }
 
-    pub(super) fn build_endpoints(config: &AppConfig, remote: Vec<DohEndpoint>) -> Vec<EffectiveEndpoint> {
+    pub(super) fn build_endpoints(
+        config: &AppConfig,
+        remote: Vec<DohEndpoint>,
+    ) -> Vec<EffectiveEndpoint> {
         let mut endpoints = Vec::new();
         let push = |endpoint: DohEndpoint, source: DohSource, out: &mut Vec<EffectiveEndpoint>| {
             let url = endpoint.url.trim().to_string();
@@ -161,7 +162,6 @@ impl Resolver {
         }
         endpoints
     }
-
 
     pub(super) fn client_for(
         &self,
@@ -228,10 +228,7 @@ impl Resolver {
             let evict = clients
                 .iter()
                 .filter(|(_, entry)| {
-                    !matches!(
-                        entry.source,
-                        DohSource::Primary | DohSource::Fallback
-                    )
+                    !matches!(entry.source, DohSource::Primary | DohSource::Fallback)
                 })
                 .min_by_key(|(_, entry)| entry.created_at)
                 .or_else(|| clients.iter().min_by_key(|(_, entry)| entry.created_at))
@@ -250,5 +247,4 @@ impl Resolver {
         );
         Ok(client)
     }
-
 }

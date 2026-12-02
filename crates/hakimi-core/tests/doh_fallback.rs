@@ -215,23 +215,23 @@ impl DohServer {
                         let mode = mode.clone();
                         async move {
                             counter.fetch_add(1, Ordering::Relaxed);
-                        if matches!(&mode, DohMode::Fail) {
-                            return Ok::<_, Infallible>(
-                                hyper::Response::builder()
-                                    .status(503)
-                                    .body(Full::new(Bytes::from_static(b"nope")))
-                                    .unwrap(),
-                            );
-                        }
-                        if matches!(&mode, DohMode::Stall) {
-                            let _ = req.into_body().collect().await;
-                            // Hold the connection open without answering until
-                            // the client gives up on its own timeout.
-                            let never: std::future::Pending<
-                                Result<hyper::Response<Full<Bytes>>, Infallible>,
-                            > = std::future::pending();
-                            return never.await;
-                        }
+                            if matches!(&mode, DohMode::Fail) {
+                                return Ok::<_, Infallible>(
+                                    hyper::Response::builder()
+                                        .status(503)
+                                        .body(Full::new(Bytes::from_static(b"nope")))
+                                        .unwrap(),
+                                );
+                            }
+                            if matches!(&mode, DohMode::Stall) {
+                                let _ = req.into_body().collect().await;
+                                // Hold the connection open without answering until
+                                // the client gives up on its own timeout.
+                                let never: std::future::Pending<
+                                    Result<hyper::Response<Full<Bytes>>, Infallible>,
+                                > = std::future::pending();
+                                return never.await;
+                            }
                             let query = req.into_body().collect().await.map(|b| b.to_bytes());
                             let Ok(query) = query else {
                                 return Ok::<_, Infallible>(
@@ -262,7 +262,10 @@ impl DohServer {
                             let answers: u16 = match &mode {
                                 DohMode::Answer(_) | DohMode::HttpsEch(_) => 1,
                                 DohMode::Wide | DohMode::SlowWide(_)
-                                    if matches!(qtype, TYPE_A | TYPE_AAAA) => 2,
+                                    if matches!(qtype, TYPE_A | TYPE_AAAA) =>
+                                {
+                                    2
+                                }
                                 DohMode::V4Only | DohMode::StallAAAA if qtype == TYPE_A => 2,
                                 _ => 0,
                             };
@@ -280,13 +283,15 @@ impl DohServer {
                                     match qtype {
                                         TYPE_A => {
                                             for ip in WIDE_V4 {
-                                                response.extend_from_slice(&answer_a(&name, 300, ip));
+                                                response
+                                                    .extend_from_slice(&answer_a(&name, 300, ip));
                                             }
                                         }
                                         TYPE_AAAA => {
                                             for ip in WIDE_V6 {
-                                                response
-                                                    .extend_from_slice(&answer_aaaa(&name, 300, ip));
+                                                response.extend_from_slice(&answer_aaaa(
+                                                    &name, 300, ip,
+                                                ));
                                             }
                                         }
                                         _ => {}
@@ -848,11 +853,16 @@ async fn resolver_with_timeout(
     config
         .mutate(|config| {
             config.doh.primary = format!("https://127.0.0.1:{}/dns-query", servers[0].addr.port());
-            config.doh.fallback =
-                format!("https://127.0.0.1:{}/dns-query", servers[1].addr.port());
+            config.doh.fallback = format!("https://127.0.0.1:{}/dns-query", servers[1].addr.port());
             for server in servers.iter().skip(2) {
                 config.doh.custom.push(DohEndpoint {
-                    name: format!("custom{}", servers.iter().position(|s| std::ptr::eq(s, server)).unwrap()),
+                    name: format!(
+                        "custom{}",
+                        servers
+                            .iter()
+                            .position(|s| std::ptr::eq(s, server))
+                            .unwrap()
+                    ),
                     url: format!("https://127.0.0.1:{}/dns-query", server.addr.port()),
                     bootstrap_ip: None,
                     enabled: true,
@@ -1188,7 +1198,11 @@ async fn a_configured_ech_answer_stops_without_a_second_endpoint() {
     .await;
 
     let outcome = resolver.ech_config("example.com", false).await.unwrap();
-    assert_eq!(outcome.config, vec![1, 2, 3], "the first config is the answer");
+    assert_eq!(
+        outcome.config,
+        vec![1, 2, 3],
+        "the first config is the answer"
+    );
     assert_eq!(
         servers[0].requests.load(Ordering::Relaxed),
         1,
@@ -1205,8 +1219,7 @@ async fn a_configured_ech_answer_stops_without_a_second_endpoint() {
 async fn a_repeatedly_failing_endpoint_is_skipped_once_it_cools() {
     install_logs();
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (resolver, servers) =
-        resolver_with(&[DohMode::Fail, DohMode::HttpsEch(vec![7])]).await;
+    let (resolver, servers) = resolver_with(&[DohMode::Fail, DohMode::HttpsEch(vec![7])]).await;
 
     for domain in ["one.example", "two.example", "three.example"] {
         let outcome = resolver.ech_config(domain, false).await.unwrap();
@@ -1424,18 +1437,17 @@ async fn a_stalled_hedge_does_not_block_the_catalog() {
     install_logs();
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let (resolver, servers) = resolver_with_timeout(
-        &[
-            DohMode::Stall,
-            DohMode::Stall,
-            DohMode::Wide,
-            DohMode::Wide,
-        ],
+        &[DohMode::Stall, DohMode::Stall, DohMode::Wide, DohMode::Wide],
         1,
     )
     .await;
 
     let resolution = resolver.resolve_ips("example.com").await.unwrap();
-    assert_eq!(resolution.ips.len(), 4, "the catalog endpoints still answer");
+    assert_eq!(
+        resolution.ips.len(),
+        4,
+        "the catalog endpoints still answer"
+    );
     assert!(
         servers[2].requests.load(Ordering::Relaxed) >= 1,
         "a stalled hedge must not occupy the catalog lanes"
@@ -1449,8 +1461,7 @@ async fn a_slow_aaaa_does_not_hold_the_ipv4_answer() {
     // A is complete in milliseconds; the primary never answers its AAAA. The
     // resolution must return the IPv4 candidates after the short grace window
     // instead of waiting out the endpoint window.
-    let (resolver, servers) =
-        resolver_with_timeout(&[DohMode::StallAAAA, DohMode::Stall], 8).await;
+    let (resolver, servers) = resolver_with_timeout(&[DohMode::StallAAAA, DohMode::Stall], 8).await;
 
     let started = std::time::Instant::now();
     let resolution = resolver.resolve_ips("example.com").await.unwrap();

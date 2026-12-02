@@ -200,7 +200,9 @@ fn retry_eligible(request: &Request<UpstreamBody>, upgrade: bool) -> bool {
         .headers()
         .get(http::header::CONTENT_LENGTH)
         .is_some_and(|value| value.as_bytes() != b"0")
-        || request.headers().contains_key(http::header::TRANSFER_ENCODING)
+        || request
+            .headers()
+            .contains_key(http::header::TRANSFER_ENCODING)
     {
         return false;
     }
@@ -448,12 +450,8 @@ impl Http1Hosts {
 }
 
 fn build_matcher(patterns: &[String]) -> DomainMatcher {
-    DomainMatcher::from_patterns(
-        patterns
-            .iter()
-            .map(|pattern| ("http1", pattern.as_str())),
-    )
-    .unwrap_or_default()
+    DomainMatcher::from_patterns(patterns.iter().map(|pattern| ("http1", pattern.as_str())))
+        .unwrap_or_default()
 }
 
 /// BDP-sized h2 windows: 8 MiB carries ~100 Mbps over a 300 ms RTT. The Android
@@ -1846,12 +1844,7 @@ impl RouteConnector {
 
         let tcp = TlsContext::open_tcp(plan.ip, plan.port, tcp_phase_budget(timeout))
             .await
-            .map_err(|error| {
-                (
-                    error.reason(),
-                    format!("connecting to {address}: {error}"),
-                )
-            })?;
+            .map_err(|error| (error.reason(), format!("connecting to {address}: {error}")))?;
         if !plan.tls {
             return Ok(PooledIo {
                 io: Transport::Tcp(tcp),
@@ -1907,10 +1900,8 @@ impl RouteConnector {
                 .with_context(|| format!("resolving {host}:{port}"))?;
         let resolved_ips: Vec<std::net::IpAddr> =
             resolved.iter().map(|address| address.ip()).collect();
-        let addresses = super::connect::interleave_by_family(
-            &resolved_ips,
-            std::net::IpAddr::is_ipv4,
-        );
+        let addresses =
+            super::connect::interleave_by_family(&resolved_ips, std::net::IpAddr::is_ipv4);
         // Staggered race across resolved addresses (Happy-Eyeballs style): a black-holed
         // IPv6 route no longer delays the IPv4 fallback by a full timeout.
         //

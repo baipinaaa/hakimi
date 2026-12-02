@@ -103,8 +103,7 @@ impl Prober for TlsContext {
         verify: VerifyMode,
         timeout: Duration,
     ) -> std::result::Result<ProbeSuccess, ConnectError> {
-        TlsContext::probe_with_verify(self, ip, port, domain, mode, sni, ech, verify, timeout)
-            .await
+        TlsContext::probe_with_verify(self, ip, port, domain, mode, sni, ech, verify, timeout).await
     }
 
     async fn probe_tcp(

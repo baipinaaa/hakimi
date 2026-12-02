@@ -703,11 +703,7 @@ fn bench_request_target_checks() {
 /// was dead until a review caught it.
 #[test]
 fn every_control_endpoint_is_listed() {
-    for path in [
-        "/hakimi/pause",
-        "/hakimi/resume",
-        "/hakimi/stop",
-    ] {
+    for path in ["/hakimi/pause", "/hakimi/resume", "/hakimi/stop"] {
         assert!(
             super::is_control_endpoint(path),
             "{path} must require the control header"

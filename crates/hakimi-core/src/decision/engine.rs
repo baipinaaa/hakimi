@@ -59,7 +59,8 @@ pub struct DecisionEngine {
     /// redialling the name on the next cold connection only burns a handshake.
     /// Keyed by domain (the cert has to cover that name), then by the name
     /// (`None` is "no SNI"); entries expire after [`SNI_REJECTION_TTL`].
-    pub(super) sni_rejections: parking_lot::RwLock<HashMap<String, HashMap<Option<String>, Instant>>>,
+    pub(super) sni_rejections:
+        parking_lot::RwLock<HashMap<String, HashMap<Option<String>, Instant>>>,
     /// The route that was last logged for a domain.
     ///
     /// The resolution line is by far the most frequent line in the log: a
@@ -1379,7 +1380,8 @@ impl DecisionEngine {
         let timeout = Duration::from_millis(self.config.snapshot().advanced.ip_timeout_ms);
         let mut retired = Vec::new();
         for (domain, plan) in due {
-            let Some(rival) = self.recheck_rival(&domain, plan.ip, self.preferred_challenger(&domain))
+            let Some(rival) =
+                self.recheck_rival(&domain, plan.ip, self.preferred_challenger(&domain))
             else {
                 self.touch_quality(&domain);
                 continue;

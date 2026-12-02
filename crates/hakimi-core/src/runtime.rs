@@ -1374,7 +1374,6 @@ impl HakimiRuntime {
             }
         });
 
-
         // Re-probe IPs that failed recently so a temporary block does not bury
         // a working address under its failure score forever.
         let runtime = self.clone();

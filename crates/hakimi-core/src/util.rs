@@ -44,9 +44,8 @@ fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => {
-                return Err(error).with_context(|| {
-                    format!("creating temporary file next to {}", path.display())
-                })
+                return Err(error)
+                    .with_context(|| format!("creating temporary file next to {}", path.display()))
             }
         };
         let result = (|| -> Result<()> {
@@ -117,7 +116,9 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 pub fn sha1_hex(bytes: &[u8]) -> String {
-    hex::encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY, bytes).as_ref())
+    hex::encode(
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY, bytes).as_ref(),
+    )
 }
 
 /// Accept base64 (standard or URL-safe, padded or not) or hex.

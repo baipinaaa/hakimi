@@ -429,11 +429,7 @@ pub(super) async fn race_tcp_plans(
                 Ok(Ok(stream)) => {
                     let _ = stream.set_nodelay(true);
                     crate::util::apply_tcp_keepalive(&stream);
-                    Ok((
-                        plan,
-                        stream,
-                        started.elapsed().as_millis() as u64,
-                    ))
+                    Ok((plan, stream, started.elapsed().as_millis() as u64))
                 }
                 Ok(Err(error)) => Err((
                     failed_plan,
@@ -670,7 +666,13 @@ pub(super) async fn race_tcp_addresses(
     // Seed the window; later candidates join through the same push as slots
     // free up.
     while next < addresses.len() && pending.len() < RAW_RACE_SIZE {
-        push_race_candidate(&mut pending, addresses[next], deadline, &mut first_start, &failure_rx);
+        push_race_candidate(
+            &mut pending,
+            addresses[next],
+            deadline,
+            &mut first_start,
+            &failure_rx,
+        );
         next += 1;
     }
 

@@ -37,9 +37,7 @@ pub(super) fn remember_current() {
         right: 0,
         bottom: 0,
     };
-    if unsafe { GetWindowRect(handle as *mut core::ffi::c_void, &mut rc) } == 0
-        || !plausible(&rc)
-    {
+    if unsafe { GetWindowRect(handle as *mut core::ffi::c_void, &mut rc) } == 0 || !plausible(&rc) {
         tracing::debug!(
             left = rc.left,
             top = rc.top,

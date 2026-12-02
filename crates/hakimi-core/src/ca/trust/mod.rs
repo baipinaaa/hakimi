@@ -118,8 +118,6 @@ pub(super) fn install_target() -> Option<(String, String)> {
     None
 }
 
-
-
 // [fork] 信任库操作按操作系统分文件。每个平台都必须提供同名接口：
 // `install_target` / `trust_status` / `install_cert` / `uninstall_by_sha1`，
 // mod.rs 只保留公共逻辑与各发行版信任库的路径数据。
@@ -143,9 +141,19 @@ mod android;
 #[cfg(target_os = "android")]
 pub(crate) use android::*;
 
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux", target_os = "android")))]
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android"
+)))]
 mod unsupported;
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux", target_os = "android")))]
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android"
+)))]
 pub(crate) use unsupported::*;
 
 // ---------------------------------------------------------------------------

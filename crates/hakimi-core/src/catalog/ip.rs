@@ -259,7 +259,10 @@ pub fn validate(raw: IpCatalogRaw, config: &AppConfig) -> Result<IpCatalog> {
             ));
             continue;
         }
-        if ips.insert(pattern.as_str().to_string(), Arc::from(parsed)).is_some() {
+        if ips
+            .insert(pattern.as_str().to_string(), Arc::from(parsed))
+            .is_some()
+        {
             warnings.push(format!(
                 "IP catalog contains duplicate entry `{raw_domain}`; last one wins"
             ));

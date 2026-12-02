@@ -1220,7 +1220,6 @@ impl AppConfig {
                 });
     }
 
-
     pub fn validate(&self) -> Result<()> {
         if self.proxy.port == 0 {
             bail!("proxy.port must not be 0");
@@ -2470,7 +2469,6 @@ mod tests {
         config.advanced.relay.target = Some("   ".to_string());
         assert!(config.validate().is_err());
     }
-
 
     /// One rung per filter class, and no duplicates. The ladder is also what
     /// the plan cache validates against, so the two must be the same list.

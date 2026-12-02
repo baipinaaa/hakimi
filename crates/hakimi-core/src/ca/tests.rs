@@ -271,7 +271,10 @@ fn the_local_server_resumes_sessions() {
         }
     }
     server.join().unwrap();
-    assert!(resumed, "the second local handshake must resume the session");
+    assert!(
+        resumed,
+        "the second local handshake must resume the session"
+    );
 }
 
 /// A cold CONNECT to a host the leaf cache has never seen pays for key
@@ -532,7 +535,11 @@ mod minider_crosscheck {
         let (_, cert) = parse_x509_certificate(&der).unwrap();
         let fields = minider::parse_ca_fields(&der).unwrap();
 
-        assert_eq!(fields.subject, cert.subject().to_string(), "subject display");
+        assert_eq!(
+            fields.subject,
+            cert.subject().to_string(),
+            "subject display"
+        );
 
         let old_ski = cert
             .extensions()
@@ -554,7 +561,11 @@ mod minider_crosscheck {
             .subject_attrs
             .iter()
             .filter(|attr| attr.oid == minider::OID_COMMON_NAME)
-            .map(|attr| minider::utf8_string(attr.tag, &attr.value).unwrap().to_string())
+            .map(|attr| {
+                minider::utf8_string(attr.tag, &attr.value)
+                    .unwrap()
+                    .to_string()
+            })
             .collect();
         assert_eq!(new_cns, old_cns, "common names");
 
@@ -570,8 +581,8 @@ mod minider_crosscheck {
         assert_eq!(
             fields.ski.unwrap(),
             [
-                0x1F, 0x61, 0x67, 0xCE, 0x11, 0x19, 0xA9, 0x3B, 0x83, 0x21, 0xC0, 0xC1, 0xFA,
-                0x5A, 0x4D, 0x01, 0x7A, 0x96, 0xCA, 0x03
+                0x1F, 0x61, 0x67, 0xCE, 0x11, 0x19, 0xA9, 0x3B, 0x83, 0x21, 0xC0, 0xC1, 0xFA, 0x5A,
+                0x4D, 0x01, 0x7A, 0x96, 0xCA, 0x03
             ]
         );
         crosscheck(&pem);
@@ -613,8 +624,7 @@ mod minider_crosscheck {
                 .distinguished_name
                 .push(DnType::CommonName, "Boundary CA");
         });
-        let fields =
-            minider::parse_ca_fields(&material::pem_to_der(&pem).unwrap()).unwrap();
+        let fields = minider::parse_ca_fields(&material::pem_to_der(&pem).unwrap()).unwrap();
         assert_eq!(fields.not_before.year(), 2049);
         assert_eq!(fields.not_after.year(), 2051);
         crosscheck(&pem);
@@ -645,10 +655,8 @@ mod minider_crosscheck {
             let bytes = tlv_bytes(tag, content);
             let parsed = minider::parse_time(tag, content.as_bytes());
             let reference = match tag {
-                0x17 => UtcTime::from_der(&bytes)
-                    .map(|(_, t)| t.utc_adjusted_datetime()),
-                _ => GeneralizedTime::from_der(&bytes)
-                    .map(|(_, t)| t.utc_datetime()),
+                0x17 => UtcTime::from_der(&bytes).map(|(_, t)| t.utc_adjusted_datetime()),
+                _ => GeneralizedTime::from_der(&bytes).map(|(_, t)| t.utc_datetime()),
             };
             match reference {
                 Ok(Ok(expected)) => assert_eq!(parsed.unwrap(), expected, "shape {content}"),

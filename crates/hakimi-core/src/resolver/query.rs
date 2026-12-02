@@ -8,15 +8,13 @@ use anyhow::{bail, Context, Result};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde::Serialize;
 
+use super::endpoints::read_limited_body;
+use super::lookup::{format_ips, MIN_CACHE_TTL_SECS};
+use super::{EffectiveEndpoint, Resolver};
 use crate::cache::{CachedAnswer, CachedEch};
 use crate::dns::{self, ResolvedAnswer, TYPE_A, TYPE_AAAA, TYPE_HTTPS};
 use crate::strategy::DohSource;
-use super::{EffectiveEndpoint, Resolver};
-use super::endpoints::read_limited_body;
-use super::lookup::{format_ips, MIN_CACHE_TTL_SECS};
 use crate::util::{now, redact_url};
-
-
 
 /// Negative-answer TTLs. These are deliberately short: a resolver that filters
 /// a domain answers NODATA, and caching that for a full DNS window kept the
@@ -698,5 +696,4 @@ impl Resolver {
         );
         Ok(answer)
     }
-
 }

@@ -371,7 +371,9 @@ pub fn sync_window(model: &AppModel, s: &UiSignals) {
     // Guard every write: this runs on every 1 Hz probe tick, and windui
     // re-paints on any Signal::set even when the value is unchanged.
     let set_bool = |sig: windui::prelude::Signal<bool>, value: bool| {
-        if sig.get() != value { sig.set(value); }
+        if sig.get() != value {
+            sig.set(value);
+        }
     };
     set_bool(s.show_onboarding, model.fix_page());
     set_bool(s.fix_blocked, model.fix_blocked());
@@ -388,7 +390,9 @@ pub fn sync_window(model: &AppModel, s: &UiSignals) {
     set_str(s.fix_title, fix_title);
     set_str(s.fix_subtitle, fix_subtitle);
     set_bool(s.ca_installed, env.ca_ok);
-    if s.ca_error.get() != env.ca_error { s.ca_error.set(env.ca_error.clone()); }
+    if s.ca_error.get() != env.ca_error {
+        s.ca_error.set(env.ca_error.clone());
+    }
     set_bool(s.proxy_ok, env.proxy_ok);
     set_bool(s.env_ok, env.ca_ok && env.proxy_ok);
     set_bool(s.proxy_interrupted, model.proxy_lost());
@@ -397,7 +401,12 @@ pub fn sync_window(model: &AppModel, s: &UiSignals) {
     let (proxy_status, proxy_status_sub, proxy_tone, proxy_reapply) = if !env.proxy_takeover {
         ("未接管", "开启加速后自动写入系统代理", 0, false)
     } else if env.proxy_ok {
-        ("已写入", "PAC 已写入系统；其他代理开启时可能优先生效", 1, false)
+        (
+            "已写入",
+            "PAC 已写入系统；其他代理开启时可能优先生效",
+            1,
+            false,
+        )
     } else {
         ("写入失败", "点击重新应用；其他代理开启时请先关闭", 2, true)
     };

@@ -395,12 +395,7 @@ async fn handle_request(mut req: Request<Incoming>, ctx: Arc<ProxyContext>) -> R
 /// Paths that change state. Every one of them requires a POST and the control
 /// header; the read-only endpoints (PAC, status, health) stay open.
 fn is_control_endpoint(path: &str) -> bool {
-    matches!(
-        path,
-        "/hakimi/pause"
-            | "/hakimi/resume"
-            | "/hakimi/stop"
-    )
+    matches!(path, "/hakimi/pause" | "/hakimi/resume" | "/hakimi/stop")
 }
 
 /// A custom header forces a CORS preflight, so a page in a browser cannot fire

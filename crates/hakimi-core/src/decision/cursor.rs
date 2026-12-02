@@ -387,11 +387,7 @@ impl RouteCursor {
             .sni(&self.group().id, &self.domain, &self.network)
         {
             let allowed = if hosts.is_empty() {
-                crate::config::global_sni_allowed(
-                    &self.domain,
-                    cached.sni.as_deref(),
-                    configured,
-                )
+                crate::config::global_sni_allowed(&self.domain, cached.sni.as_deref(), configured)
             } else {
                 match cached.sni.as_deref() {
                     Some(sni) => hosts.iter().any(|host| host.eq_ignore_ascii_case(sni)),

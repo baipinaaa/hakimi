@@ -156,10 +156,7 @@ async fn serves_pac_and_status_endpoints() {
         .send()
         .await
         .unwrap();
-    assert_eq!(
-        response.status(),
-        reqwest::StatusCode::METHOD_NOT_ALLOWED
-    );
+    assert_eq!(response.status(), reqwest::StatusCode::METHOD_NOT_ALLOWED);
 
     let response = client
         .get(format!("{base}/hakimi/unknown"))
