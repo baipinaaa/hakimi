@@ -1,0 +1,37 @@
+name: Format once
+
+# 一次性工具：CI 的 `dtolnay/rust-toolchain@stable` 会随上游升级，
+# rustfmt 1.100.1 改了嵌套表达式的折行规则，历史代码不再满足 --check。
+# 这里跑一次 cargo fmt 并把结果推回 main，之后本文件即删。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fmt:
+    name: cargo fmt & push
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Format
+        run: cargo fmt --all
+      - name: Push when it changed something
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version
+          cargo fmt --version || true
+          git config user.name "fmt-bot"
+          git config user.email "fmt-bot@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "already formatted"
+            exit 0
+          fi
+          git commit -m "style: cargo fmt 全仓对齐 rustfmt 1.100.1（一次性）"
+          git push
