@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -15,11 +15,58 @@ use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-use crate::config::VerifyMode;
+use crate::config::{ChallengeConfig, VerifyMode};
 use crate::strategy::{FailureReason, TlsMode};
 
 pub const ALPN_H2: &[u8] = b"h2";
 pub const ALPN_HTTP11: &[u8] = b"http/1.1";
+
+/// 挑战域名白名单的运行时快照。
+///
+/// 探测走的是 `Prober` trait，那一层拿不到 `AppConfig`，所以在配置变更时由
+/// `runtime` 把最新的 `advanced.challenge` 推过来。没有注册（比如单测）时
+/// 一律按「不是挑战站点」处理，行为与改这里之前完全一致。
+static CHALLENGE: OnceLock<RwLock<Option<ChallengeConfig>>> = OnceLock::new();
+
+/// 注册（或覆盖）挑战域名白名单。
+pub fn install_challenge_config(config: ChallengeConfig) {
+    let slot = CHALLENGE.get_or_init(|| RwLock::new(None));
+    *slot.write() = Some(config);
+}
+
+fn challenge_applies(host: &str) -> bool {
+    let Some(slot) = CHALLENGE.get() else {
+        return false;
+    };
+    let guard = slot.read();
+    guard.as_ref().is_some_and(|config| config.matches(host))
+}
+
+/// 用 BoringSSL（Chrome 指纹 + 可选 ECH）做一次握手探测。
+///
+/// 挑战站点对明文 `SNI` 是直接 RST 的，用 rustls 探只会得到一片
+/// `TcpTimeout`/`TlsReset`，把真正可用的地址误判成坏地址。这里改用与正式
+/// 请求同一条 BoringSSL 链路，探测结论才与真实可用性一致。
+async fn probe_chrome(
+    tcp: TcpStream,
+    domain: &str,
+    ech: Option<&[u8]>,
+    verify: VerifyMode,
+    started: Instant,
+) -> Result<ProbeSuccess, ConnectError> {
+    let stream = crate::challenge::tls::connect(
+        tcp,
+        domain,
+        crate::challenge::chrome(),
+        ech,
+        &[ALPN_H2, ALPN_HTTP11],
+        verify != VerifyMode::Off,
+    )
+    .await
+    .map_err(|error| ConnectError::Tls(error.to_string()))?;
+    let alpn = stream.ssl().selected_alpn_protocol().map(Vec::from);
+    Ok(ProbeSuccess { latency_ms: started.elapsed().as_millis() as u64, alpn })
+}
 
 /// Ceiling for the TCP leg when the caller already applies its own deadline.
 const TCP_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -126,6 +173,16 @@ impl TlsContext {
         // filtered SNI as `tcp_timeout`: the address had answered, only the
         // handshake stalled, and the operator was pointed at the wrong layer.
         let tcp = Self::open_tcp_with(ip, port, tcp_phase_budget(timeout)).await?;
+        // 挑战站点：换成 Chrome 指纹握手，否则探测结论会被 SNI 封锁带偏。
+        // （`mode`/`sni` 在这里不参与：BoringSSL 那条链路只用真 SNI + ECH。）
+        if challenge_applies(domain) {
+            return tokio::time::timeout(
+                tls_phase_budget(timeout, started.elapsed()),
+                probe_chrome(tcp, domain, ech, verify, started),
+            )
+            .await
+            .map_err(|_| ConnectError::TlsTimeout)?;
+        }
         let stream = tokio::time::timeout(
             tls_phase_budget(timeout, started.elapsed()),
             self.handshake_with_verify(tcp, domain, mode, sni, ech, verify, false),

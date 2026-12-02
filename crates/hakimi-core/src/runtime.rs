@@ -333,6 +333,9 @@ impl HakimiRuntime {
             status.clone(),
         );
         let upstream = UpstreamPool::new(engine.clone(), tls.clone(), &config.snapshot());
+        // 挑战域名白名单要在第一个探测之前就位：探测走的是 `Prober` trait，
+        // 那一层拿不到配置。
+        crate::ip_tester::install_challenge_config(config.snapshot().advanced.challenge.clone());
         let mirrors = Arc::new(crate::mirror::MirrorList::load(Some(
             paths.mirror_list_file(),
         )));
@@ -1235,8 +1238,10 @@ impl HakimiRuntime {
         // connection whose certificate was never checked, so the pools are
         // retired like `upsert_group` does.
         let verify_changed = verify_modes_changed(&current, &config);
+        let challenge_config = config.advanced.challenge.clone();
         let result = self.config.update(config);
         if result.is_ok() {
+            crate::ip_tester::install_challenge_config(challenge_config);
             self.engine.clear_route_rejections();
             if mirror_source_changed {
                 self.mirror_refresh.notify_one();
