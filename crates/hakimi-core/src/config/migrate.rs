@@ -163,7 +163,7 @@ mod tests {
             "cdn.poipiku.com".to_string(),
         ];
         let group = config.group_mut("poipiku").unwrap();
-        group.default_route = super::RoutePolicy::auto();
+        group.default_route = crate::config::RoutePolicy::auto();
         group.domains.retain(|rule| rule.pattern == "poipiku.com");
         group.domains[0].route = None;
         config

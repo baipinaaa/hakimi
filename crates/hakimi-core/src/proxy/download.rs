@@ -1196,9 +1196,7 @@ mod tests {
     };
     use crate::cache::{CacheManager, LastGoodEntry};
     use crate::catalog::RemoteIpProvider;
-    use crate::config::{
-        ConfigManager, DomainRule, GroupConfig, RoutePolicy, VerifyMode,
-    };
+    use crate::config::{ConfigManager, DomainRule, GroupConfig, RoutePolicy, VerifyMode};
     use crate::decision::DecisionEngine;
     use crate::ip_tester::TlsContext;
     use crate::paths::Paths;
