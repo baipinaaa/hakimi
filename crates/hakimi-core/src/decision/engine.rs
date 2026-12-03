@@ -101,7 +101,9 @@ const LOGGED_ROUTE_TTL: Duration = Duration::from_secs(600);
 /// How long an HTTP-rejected route stays out of the candidate set.
 const ROUTE_REJECTION_TTL: Duration = Duration::from_secs(300);
 /// How long a block-page IP stays out of a domain's candidate set.
-const IP_REJECTION_TTL: Duration = Duration::from_secs(300);
+// [fork] 对齐 S302 的 `fail_duration 30s`：坏地址只冷却 30 秒，
+// 而不是 5 分钟把一批本来能用的边缘地址一起判死。
+const IP_REJECTION_TTL: Duration = Duration::from_secs(30);
 /// How long a fake-SNI name stays out after answering with a foreign
 /// certificate. Long enough to stop the repeat on every cold connection, short
 /// enough that a changed CDN edge or a config fix recovers on its own.
@@ -1711,7 +1713,7 @@ impl DecisionEngine {
         let cache_status = match plan.source {
             IpSource::Cache => CacheStatus::Fresh,
             IpSource::DohCache => CacheStatus::Stale,
-            IpSource::Remote | IpSource::Doh => CacheStatus::None,
+            IpSource::Remote | IpSource::Doh | IpSource::Dynamic => CacheStatus::None,
         };
         let doh_source = match plan.source {
             IpSource::Doh | IpSource::DohCache => doh.source,
@@ -1892,12 +1894,85 @@ impl DecisionEngine {
         )
     }
 
+    /// [fork] 动态上游：`*.edgesuite.net` 这类 CDN 别名没有被 DNS 污染，冷连接时
+    /// 现查现试，拿到的就是当天能用的那批。等价于 DS 的 `dynamicUpstreams` 与
+    /// S302 规则里的 `dynamic a <upstream-domain>`。
+    async fn expand_dynamic_upstreams(
+        &self,
+        domain: &str,
+        candidates: &mut Vec<Candidate>,
+        limit: usize,
+    ) {
+        if candidates.len() >= limit {
+            return;
+        }
+        let config = self.config.snapshot();
+        let aliases: Vec<String> = config
+            .advanced
+            .dynamic_upstreams
+            .iter()
+            .filter(|(pattern, _)| {
+                crate::config::host_matches_patterns(std::slice::from_ref(pattern), domain)
+            })
+            .flat_map(|(_, aliases)| aliases.iter().cloned())
+            .collect();
+        if aliases.is_empty() {
+            return;
+        }
+        let started = std::time::Instant::now();
+        let mut tasks = tokio::task::JoinSet::new();
+        for alias in aliases {
+            tasks.spawn(async move {
+                match tokio::time::timeout(
+                    std::time::Duration::from_millis(1500),
+                    tokio::net::lookup_host((alias.as_str(), 443)),
+                )
+                .await
+                {
+                    Ok(Ok(addrs)) => addrs
+                        .map(|addr| addr.ip())
+                        .filter(|ip| ip.is_ipv4())
+                        .collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                }
+            });
+        }
+        let mut added = 0usize;
+        while let Some(joined) = tasks.join_next().await {
+            let Ok(ips) = joined else { continue };
+            for ip in ips {
+                if candidates.len() >= limit {
+                    break;
+                }
+                if !candidates.iter().any(|candidate| candidate.ip == ip)
+                    && !self.ip_rejected(domain, ip)
+                {
+                    candidates.push(Candidate {
+                        ip,
+                        source: IpSource::Dynamic,
+                    });
+                    added += 1;
+                }
+            }
+        }
+        if added > 0 {
+            tracing::info!(
+                domain = %domain,
+                added,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "dynamic upstream expansion"
+            );
+        }
+    }
+
     pub(super) async fn expand_doh(
         &self,
         domain: &str,
         candidates: &mut Vec<Candidate>,
         limit: usize,
     ) -> DohExpansion {
+        // [fork] 先补动态上游：系统 DNS 对 CDN 别名没有被污染，比 DoH 更快也更准。
+        self.expand_dynamic_upstreams(domain, candidates, limit).await;
         let started = std::time::Instant::now();
         match self.resolver.doh_ips(domain).await {
             Ok(DohResolution {

@@ -229,6 +229,12 @@ pub struct AdvancedConfig {
     /// 本地先跳一次，等价于 S302 规则里的
     /// `http://:{port_80} { redir https://{host}{uri} permanent }`。
     pub force_https_domains: Vec<String>,
+    /// [fork] 动态上游：pattern -> CDN 别名域名列表。
+    ///
+    /// 这些别名（如 `steamcommunity-a.akamaihd.net.edgesuite.net`）没有被 DNS 污染，
+    /// 冷连接时现查现试就能拿到当天可用的边缘 IP；等价于 DS 的 `dynamicUpstreams`
+    /// 和 S302 规则里的 `dynamic a <upstream-domain>`。
+    pub dynamic_upstreams: std::collections::HashMap<String, Vec<String>>,
     /// [fork] 拟真客户端（BoringSSL + 可配置 h2）。
     ///
     /// 默认关闭：只有命中 `domains` 的站点才切过去，其余请求仍然走
@@ -429,6 +435,7 @@ impl Default for AdvancedConfig {
             plan_cache_secs: 600,
             block_quic: true,
             force_https_domains: Vec::new(),
+            dynamic_upstreams: std::collections::HashMap::new(),
             challenge: ChallengeConfig::default(),
             // A lean background profile: idle connections are the biggest
             // per-connection cost, and the proxy sits idle most of the time.

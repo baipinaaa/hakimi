@@ -36,6 +36,8 @@ pub enum IpSource {
     Remote,
     Doh,
     DohCache,
+    /// [fork] 动态上游（CDN 别名现查现试）得到的地址。
+    Dynamic,
 }
 
 impl IpSource {
@@ -45,6 +47,7 @@ impl IpSource {
             Self::Remote => "remote",
             Self::Doh => "doh",
             Self::DohCache => "doh-cache",
+            Self::Dynamic => "dynamic",
         }
     }
 }
