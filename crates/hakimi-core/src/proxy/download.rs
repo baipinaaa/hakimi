@@ -449,6 +449,8 @@ struct Worker {
     /// connection occupies the pipe until this worker exits, so the counter
     /// must stay raised with it
     _inflight: Option<super::pool::InflightGuard>,
+    /// Keeps a pooled HTTP/2 connection's lease for the streaming worker.
+    _h2: Option<super::pool::h2pool::H2Lease>,
 }
 
 impl Worker {
@@ -1125,7 +1127,7 @@ pub(crate) async fn segment(
         host,
     });
 
-    let (incoming, upstream_permit, inflight) = body.into_incoming();
+    let (incoming, upstream_permit, inflight, h2_lease) = body.into_incoming();
     tokio::spawn(
         Worker {
             shared: shared.clone(),
@@ -1133,6 +1135,7 @@ pub(crate) async fn segment(
             carry: None,
             _upstream_permit: upstream_permit,
             _inflight: inflight,
+            _h2: h2_lease,
         }
         .run(),
     );
@@ -1149,6 +1152,7 @@ pub(crate) async fn segment(
                 carry: None,
                 _upstream_permit: None,
                 _inflight: None,
+                _h2: None,
             }
             .run(),
         );
@@ -1584,6 +1588,7 @@ mod tests {
             carry: None,
             _upstream_permit: None,
             _inflight: None,
+            _h2: None,
         };
         let merger = tokio::spawn(run_merger(shared.clone(), order_rx, out_tx));
 
@@ -1669,6 +1674,7 @@ mod tests {
             carry: None,
             _upstream_permit: None,
             _inflight: None,
+            _h2: None,
         };
         let merger = tokio::spawn(run_merger(shared.clone(), order_rx, out_tx));
 
@@ -1884,6 +1890,7 @@ mod tests {
                 carry: None,
                 _upstream_permit: None,
                 _inflight: None,
+                _h2: None,
             }
             .run(),
         );
@@ -1901,6 +1908,7 @@ mod tests {
                 carry: None,
                 _upstream_permit: None,
                 _inflight: None,
+                _h2: None,
             }
             .run(),
         );
