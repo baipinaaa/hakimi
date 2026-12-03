@@ -222,6 +222,13 @@ pub struct AdvancedConfig {
     /// scoring, failure switching) is bypassed. Dropping the header keeps the
     /// browser on TCP. Turn it off only if a site refuses to work without h3.
     pub block_quic: bool,
+    /// [fork] 明文 HTTP 请求就地 301 到 HTTPS 的域名。
+    ///
+    /// GFW 对明文 `Host` 直接 reset（实测 `Host: steamcommunity.com` 出站 80 端口
+    /// 58ms 内 RST，换任何 IP 都一样），这类站点在明文上根本没有可用的上游。
+    /// 本地先跳一次，等价于 S302 规则里的
+    /// `http://:{port_80} { redir https://{host}{uri} permanent }`。
+    pub force_https_domains: Vec<String>,
     /// [fork] 拟真客户端（BoringSSL + 可配置 h2）。
     ///
     /// 默认关闭：只有命中 `domains` 的站点才切过去，其余请求仍然走
@@ -395,6 +402,18 @@ impl ChallengeConfig {
     }
 }
 
+/// [fork] `*.` 前缀同时匹配根域本身，与组域名规则一致。
+pub fn host_matches_patterns(patterns: &[String], host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    patterns.iter().any(|pattern| {
+        let pattern = pattern.trim().to_ascii_lowercase();
+        match pattern.strip_prefix("*.") {
+            Some(suffix) => host == suffix || host.ends_with(&format!(".{suffix}")),
+            None => host == pattern,
+        }
+    })
+}
+
 impl Default for AdvancedConfig {
     fn default() -> Self {
         Self {
@@ -409,6 +428,7 @@ impl Default for AdvancedConfig {
             prewarm_concurrency: 8,
             plan_cache_secs: 600,
             block_quic: true,
+            force_https_domains: Vec::new(),
             challenge: ChallengeConfig::default(),
             // A lean background profile: idle connections are the biggest
             // per-connection cost, and the proxy sits idle most of the time.

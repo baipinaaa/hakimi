@@ -422,6 +422,23 @@ async fn forward_with_uri(
         }
     }
 
+    // [fork] 明文 HTTP 就地 301：`Host` 在明文里会被 reset，任何上游都发不出去。
+    if upstream_uri.scheme_str() == Some("http") {
+        let config = ctx.config.snapshot();
+        if crate::config::host_matches_patterns(&config.advanced.force_https_domains, host) {
+            let path = upstream_uri
+                .path_and_query()
+                .map(PathAndQuery::as_str)
+                .unwrap_or("/");
+            return Ok(Response::builder()
+                .status(StatusCode::MOVED_PERMANENTLY)
+                .header(header::LOCATION, format!("https://{host}{path}"))
+                .header(header::CONTENT_LENGTH, "0")
+                .body(full_body(String::new()))
+                .expect("https redirect response"));
+        }
+    }
+
     let is_get = req.method() == Method::GET;
     let has_range = req.headers().contains_key(header::RANGE);
     let rule_uri = upstream_uri;
