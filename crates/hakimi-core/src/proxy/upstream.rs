@@ -439,6 +439,35 @@ async fn forward_with_uri(
         }
     }
 
+    // [fork] GitHub 的新 CDN 方案把 release 资产 302 到
+    // `github.com/github-production-release-asset/<id>/<uuid>?…&jwt=…`。
+    // 这条路径由 Azure Blob 提供，`github.com` 的常规边缘只回 404
+    // “Page not found”；同一 path+query 在 `release-assets.githubusercontent.com`
+    // 上就是 200。这里把上游主机换掉，浏览器看到的 URL 不变，签名参数原样带走。
+    // Host 头在 `sanitize_request_headers` 里已被删除，`hyper` 会用新的 URI 重算。
+    let mut upstream_uri = upstream_uri;
+    if host.eq_ignore_ascii_case("github.com") {
+        let path = upstream_uri.path();
+        if path.starts_with("/github-production-release-asset")
+            || path.starts_with("/github-production-user-asset")
+        {
+            let pq = upstream_uri
+                .path_and_query()
+                .map(PathAndQuery::as_str)
+                .unwrap_or("/");
+            if let Ok(rewritten) =
+                format!("https://release-assets.githubusercontent.com{pq}").parse::<Uri>()
+            {
+                tracing::info!(
+                    original = %upstream_uri,
+                    rewritten = %rewritten,
+                    "release asset host rewritten"
+                );
+                upstream_uri = rewritten;
+            }
+        }
+    }
+
     let is_get = req.method() == Method::GET;
     let has_range = req.headers().contains_key(header::RANGE);
     let rule_uri = upstream_uri;
