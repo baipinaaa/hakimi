@@ -233,7 +233,14 @@ pub(crate) fn candidate_uri(uri: &Uri) -> bool {
     }
     if host.eq_ignore_ascii_case("github.com") {
         let path = uri.path();
-        return path.contains("/releases/download/") || path.contains("/releases/latest/download/");
+        // A release download answers with a 302 to
+        // `github.com/github-production-release-asset/<id>/<uuid>?<signature>`
+        // — same host, different path. Missing that hop meant the first
+        // request was segmented and the follow-up fell back to one stream.
+        return path.contains("/releases/download/")
+            || path.contains("/releases/latest/download/")
+            || path.starts_with("/github-production-release-asset")
+            || path.starts_with("/github-production-user-asset");
     }
     const SUFFIX: &str = ".githubusercontent.com";
     // `str::get` returns `None` for an index that is not a character
@@ -966,6 +973,14 @@ async fn probe_range_support(
         .and_then(|value| value.parse::<u64>().ok())
         .unwrap_or(0);
     let host = uri.host().unwrap_or("").to_string();
+    // GitHub's asset hosts always honour ranges, but a signed Azure Blob URL
+    // answered 301 when the probe replayed it without the browser's exact
+    // header set, which disabled segmentation for every release download.
+    // Assume ranges here; a segment that really cannot be split fails on its
+    // own and the aggregator falls back to one stream.
+    if candidate_uri(uri) {
+        return true;
+    }
     let started = Instant::now();
     let result = match tokio::time::timeout(
         RANGE_PROBE_TIMEOUT,
