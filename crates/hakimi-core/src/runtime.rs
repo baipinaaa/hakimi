@@ -1571,6 +1571,10 @@ impl HakimiRuntime {
             return;
         }
         let config = self.config.snapshot();
+        if !config.advanced.prewarm_enabled {
+            tracing::debug!("upstream warm-up disabled by config");
+            return;
+        }
         let limit = config.advanced.prewarm_concurrency.clamp(1, 32);
         let semaphore = Arc::new(Semaphore::new(limit));
         let mut seen = HashSet::new();
