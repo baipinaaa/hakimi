@@ -208,8 +208,31 @@ impl RouteCursor {
             })
             .collect();
         ranked.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-        let candidates: Vec<Candidate> =
+        let mut candidates: Vec<Candidate> =
             ranked.into_iter().map(|(_, candidate)| candidate).collect();
+        // Upstream da88334: `add_remote` stops at `max`, so a catalog that
+        // lists more addresses than the cap leaves the tail untried even after
+        // every ranked candidate failed. Keep them at the end of the list.
+        if let Some(ips) = &remote {
+            let mut appended = 0usize;
+            for &ip in ips.iter() {
+                if contains_ip(&candidates, ip) || engine.ip_rejected(&domain, ip) {
+                    continue;
+                }
+                candidates.push(Candidate {
+                    ip,
+                    source: IpSource::Remote,
+                });
+                appended += 1;
+            }
+            if appended > 0 {
+                tracing::debug!(
+                    domain = %domain,
+                    appended,
+                    "kept catalog addresses past max_candidates_per_domain for the exhausted-candidate retry"
+                );
+            }
+        }
 
         let route = group
             .domains
