@@ -2036,6 +2036,9 @@ mod status_snapshot_tests {
                     hidden: false,
                 });
                 config.advanced.ip_timeout_ms = 500;
+                // `warm_groups` is a no-op unless prewarming is enabled; this
+                // test exists to exercise the warm-up path itself.
+                config.advanced.prewarm_enabled = true;
                 Ok(())
             })
             .unwrap();
@@ -2114,6 +2117,7 @@ mod status_snapshot_tests {
                     });
                 }
                 config.advanced.ip_timeout_ms = 500;
+                config.advanced.prewarm_enabled = true;
                 Ok(())
             })
             .unwrap();

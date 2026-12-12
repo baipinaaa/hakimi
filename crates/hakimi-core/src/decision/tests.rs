@@ -1565,9 +1565,10 @@ async fn doh_fallback_works_for_every_catalog_and_cap_combination() {
             let calls = harness.prober.calls.lock();
             assert_eq!(
                 calls.len(),
-                catalog_len.min(max) + 1,
-                "max={max} catalog_len={catalog_len}: every initial candidate and \
-                 then the DoH address must be probed: {calls:?}"
+                catalog_len + 1,
+                "max={max} catalog_len={catalog_len}: the ranked list is exhausted \
+                 before the DoH address is probed, so every catalog address must be \
+                 tried regardless of the cap: {calls:?}"
             );
             assert_eq!(
                 calls.last().map(|call| call.0),
